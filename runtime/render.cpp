@@ -1,6 +1,8 @@
 // Drawing side: owns the Direct3D context and the window. Replays recorded frames, moved smoothly between two game frames.
 #include "gfx.h"
 #include "gx_shaders.h"
+#include <d3d11_1.h>
+#include <d3d11on12.h>
 #include <d3dcompiler.h>
 #include <dxgi1_4.h>
 #include <atomic>
@@ -12,9 +14,24 @@
 
 ID3D11Device* dev;
 ID3D11DeviceContext* ctx;
+static ID3D11DeviceContext1* ctx1;
 static IDXGISwapChain* swap;
 static ID3D11RenderTargetView* back_rtv;
 static int back_w, back_h;
+
+// DirectX 12: everything is still drawn by the same DirectX 11 calls, which Windows' own D3D11On12 turns into DirectX 12 work.
+// Only the window is served directly: its pictures belong to the DirectX 12 queue and are lent to the DirectX 11 side one at a time.
+static struct {
+    ID3D12Device* dev;
+    ID3D12CommandQueue* queue;
+    ID3D12Fence* fence;
+    UINT64 passed;
+    ID3D11On12Device* on;
+    IDXGISwapChain3* swap;
+    ID3D11Resource* tex[3];
+    ID3D11RenderTargetView* rtv[3];
+    HANDLE idle, turn;  // the graphics card has finished; the window can take another picture
+} g_12;
 static bool hdr;  // the window takes light values beyond white
 
 // ---------------------------------------------------------------- Direct3D objects
@@ -94,6 +111,47 @@ static ID3D11RasterizerState* rs_quad;
 struct VsBlock { VsConst now; float tex[64][4], post[64][4], proj[2][4]; };
 struct PsBlock { PsConst now; s32 col[4][4], konst[4][4]; };
 
+static bool open_12() {
+    HMODULE d12 = LoadLibraryA("d3d12.dll");
+    auto create = d12 ? (PFN_D3D12_CREATE_DEVICE)GetProcAddress(d12, "D3D12CreateDevice") : 0;
+    auto bridge = (decltype(&D3D11On12CreateDevice))GetProcAddress(GetModuleHandleA("d3d11.dll"), "D3D11On12CreateDevice");
+    D3D12_COMMAND_QUEUE_DESC q = {D3D12_COMMAND_LIST_TYPE_DIRECT};
+    D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
+    if (create && bridge && SUCCEEDED(create(0, want, __uuidof(ID3D12Device), (void**)&g_12.dev)) &&
+        SUCCEEDED(g_12.dev->CreateCommandQueue(&q, __uuidof(ID3D12CommandQueue), (void**)&g_12.queue)) &&
+        SUCCEEDED(g_12.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_12.fence)) &&
+        SUCCEEDED(bridge(g_12.dev, 0, &want, 1, (IUnknown**)&g_12.queue, 1, 0, &dev, &ctx, 0)) &&
+        SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11On12Device), (void**)&g_12.on))) {
+        g_12.idle = CreateEventA(0, FALSE, FALSE, 0);
+        return true;
+    }
+    rel(g_12.on); rel(ctx); rel(dev); rel(g_12.fence); rel(g_12.queue); rel(g_12.dev);
+    g_12 = {};
+    dev = 0;
+    ctx = 0;
+    return false;
+}
+static bool open_device(DXGI_SWAP_CHAIN_DESC& sd) {
+    if (g_set.api == 1) {
+        IDXGIFactory* fa;
+        if (open_12()) {
+            sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+            HR(CreateDXGIFactory1(__uuidof(IDXGIFactory), (void**)&fa));
+            HR(fa->CreateSwapChain(g_12.queue, &sd, &swap));
+            fa->Release();
+            logf("graphics: DirectX 12\n");
+            return true;
+        }
+        logf("DirectX 12 is not available, DirectX 11 is used\n");
+    }
+    D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
+    UINT flags = getenv("DC_D3DDEBUG") ? D3D11_CREATE_DEVICE_DEBUG : 0;
+    if (FAILED(D3D11CreateDeviceAndSwapChain(0, D3D_DRIVER_TYPE_HARDWARE, 0, flags, &want, 1, D3D11_SDK_VERSION, &sd, &swap, &dev, 0, &ctx))) return false;
+    char from[MAX_PATH] = "";
+    GetModuleFileNameA(GetModuleHandleA("d3d11.dll"), from, sizeof from);
+    logf("graphics: %s, %s\n", _strnicmp(from, g_root.c_str(), g_root.size()) ? "DirectX 11" : "Vulkan by DXVK", from);
+    return true;
+}
 bool gx_init() {
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 3;
@@ -103,9 +161,9 @@ bool gx_init() {
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
-    UINT flags = getenv("DC_D3DDEBUG") ? D3D11_CREATE_DEVICE_DEBUG : 0;
-    if (FAILED(D3D11CreateDeviceAndSwapChain(0, D3D_DRIVER_TYPE_HARDWARE, 0, flags, &want, 1, D3D11_SDK_VERSION, &sd, &swap, &dev, 0, &ctx))) {
+    D3D11_FEATURE_DATA_D3D11_OPTIONS can11 = {};
+    if (!open_device(sd) || FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&ctx1)) ||
+        FAILED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &can11, sizeof can11)) || !can11.ConstantBufferOffsetting) {
         MessageBoxA(g_window, "This game needs a DirectX 11 graphics card.", "Darkside Chronicles", MB_ICONERROR);
         return false;
     }
@@ -119,17 +177,18 @@ bool gx_init() {
         }
         logf("HDR %s\n", hdr ? "on" : "is not available on this screen");
         if (!hdr) {
+            IDXGIFactory* fa;
+            HR(swap->GetParent(__uuidof(IDXGIFactory), (void**)&fa));
             swap->Release();
             sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            IDXGIDevice* d1;
-            IDXGIAdapter* ad;
-            IDXGIFactory* fa;
-            HR(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&d1));
-            HR(d1->GetAdapter(&ad));
-            HR(ad->GetParent(__uuidof(IDXGIFactory), (void**)&fa));
-            HR(fa->CreateSwapChain(dev, &sd, &swap));
-            fa->Release(); ad->Release(); d1->Release();
+            HR(fa->CreateSwapChain(g_12.queue ? (IUnknown*)g_12.queue : dev, &sd, &swap));
+            fa->Release();
         }
+    }
+    if (g_12.on) {
+        HR(swap->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&g_12.swap));
+        HR(g_12.swap->SetMaximumFrameLatency(1));
+        g_12.turn = g_12.swap->GetFrameLatencyWaitableObject();
     }
     IDXGIDevice1* dx;
     if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dx))) { dx->SetMaximumFrameLatency(1); dx->Release(); }
@@ -229,28 +288,47 @@ static Target& copy_target(Copy& c, int side) {
 }
 static ID3D11ShaderResourceView* copy_srv(Copy& c) { return copy_target(c, c.fresh ? !c.front : c.front).srv; }
 
-static ID3D11Buffer* block(std::vector<ID3D11Buffer*>& pool, size_t i, const void* data, u32 bytes) {
-    if (i >= pool.size()) pool.push_back(make_buffer(bytes, D3D11_BIND_CONSTANT_BUFFER, data, D3D11_USAGE_DEFAULT));
-    else ctx->UpdateSubresource(pool[i], 0, 0, data, 0, 0);
-    return pool[i];
+// Constants of all draws in one buffer, sent at once: hundreds of small ones take too long.
+template <class T> constexpr UINT step() { return (sizeof(T) + 255) / 256 * 256; }
+template <class T> static T& block(std::vector<u8>& all, size_t i) { return *(T*)(all.data() + i * step<T>()); }
+static void store_blocks(Store& s, const std::vector<u8>& all) {
+    if (all.empty()) return;
+    if (all.size() > s.room) {
+        rel(s.b);
+        s.room = (u32)all.size() * 5 / 4 / 256 * 256 + 256;
+        s.b = make_buffer(s.room, D3D11_BIND_CONSTANT_BUFFER, 0, D3D11_USAGE_DYNAMIC);
+    }
+    upload(s.b, all.data(), (u32)all.size());
+}
+void bind_vs(const Store& s, u32 at) { UINT from = at * step<VsBlock>() / 16, n = step<VsBlock>() / 16; ctx1->VSSetConstantBuffers1(0, 1, &s.b, &from, &n); }
+void bind_ps(const Store& s, u32 at) { UINT from = at * step<PsBlock>() / 16, n = step<PsBlock>() / 16; ctx1->PSSetConstantBuffers1(0, 1, &s.b, &from, &n); }
+
+bool store(Store& s, u32 bind, const void* data, size_t bytes) {
+    bool grow = bytes > s.room;
+    if (grow) {
+        rel(s.b);
+        s.room = (u32)(bytes + bytes / 4 + 0xFFFF) & ~0xFFFFu;
+        s.b = make_buffer(s.room, bind, 0, D3D11_USAGE_DEFAULT);
+    }
+    D3D11_BOX part = {0, 0, 0, (UINT)bytes, 1, 1};
+    if (bytes) ctx->UpdateSubresource(s.b, 0, &part, data, 0, 0);
+    return grow;
 }
 
 // First use of a frame: hands its vertices and constants to the graphics card. After that a replay only binds them.
 static void prepare(Frame& f) {
+    static std::vector<u8> all;
     if (!f.ready) {
-        rel(f.vb); rel(f.vb_old); rel(f.ib);
-        f.vb = f.vb_old = f.ib = 0;
-        if (!f.idx.empty()) {
-            f.vb = make_buffer((u32)(f.v.size() * sizeof(Vtx)), D3D11_BIND_VERTEX_BUFFER, f.v.data(), D3D11_USAGE_IMMUTABLE);
-            f.vb_old = make_buffer((u32)(f.old.size() * sizeof(Prev)), D3D11_BIND_VERTEX_BUFFER, f.old.data(), D3D11_USAGE_IMMUTABLE);
-            f.ib = make_buffer((u32)(f.idx.size() * 4), D3D11_BIND_INDEX_BUFFER, f.idx.data(), D3D11_USAGE_IMMUTABLE);
-        }
+        store(f.vb, D3D11_BIND_VERTEX_BUFFER, f.v.data(), f.v.size() * sizeof(Vtx));
+        store(f.vb_old, D3D11_BIND_VERTEX_BUFFER, f.old.data(), f.old.size() * sizeof(Prev));
+        store(f.ib, D3D11_BIND_INDEX_BUFFER, f.idx.data(), f.idx.size() * 4);
         float back[3][4];  // this frame's view space -> the previous frame's
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++) back[i][j] = f.cam[j][i];  // the camera's movement is a rotation and a shift
         for (int i = 0; i < 3; i++) back[i][3] = -(back[i][0] * f.cam[0][3] + back[i][1] * f.cam[1][3] + back[i][2] * f.cam[2][3]);
-        static VsBlock b;
+        all.resize(f.vpairs.size() * step<VsBlock>());
         for (size_t i = 0; i < f.vpairs.size(); i++) {
+            VsBlock& b = block<VsBlock>(all, i);
             const Pair& p = f.vpairs[i];
             b.now = f.vs[p.now];
             const VsConst& o = p.before >= 0 ? f.vs_old[p.before] : b.now;
@@ -272,14 +350,15 @@ static void prepare(Frame& f) {
                     memcpy(b.tex[r], m, sizeof m);
                     r += 2;
                 }
-            block(f.vcb, i, &b, sizeof b);
         }
+        store_blocks(f.vcb, all);
     }
     if (!f.ready || f.fit[0] != ex || f.fit[1] != ey) {
         std::vector<const Draw*> user(f.ppairs.size());
         for (const Draw& d : f.draws) user[d.pblock] = &d;
-        static PsBlock b;
+        all.resize(f.ppairs.size() * step<PsBlock>());
         for (size_t i = 0; i < f.ppairs.size(); i++) {
+            PsBlock& b = block<PsBlock>(all, i);
             const Pair& p = f.ppairs[i];
             b.now = f.ps[p.now];
             const PsConst& o = p.before >= 0 ? f.ps_old[p.before] : b.now;
@@ -290,8 +369,8 @@ static void prepare(Frame& f) {
                 b.now.dim[t][2] = w ? 1 / ex : 1;
                 b.now.dim[t][3] = w ? 1 / ey : 1;
             }
-            block(f.pcb, i, &b, sizeof b);
         }
+        store_blocks(f.pcb, all);
         f.fit[0] = ex;
         f.fit[1] = ey;
     }
@@ -361,10 +440,10 @@ static void run_copy(Frame& f, const CopyOp& c, bool first) {
 
 static void replay(Frame& f, float alpha, bool first) {
     ensure_targets();
+    if (first) finish_reads();
     prepare(f);
     for (auto& c : f.used) c->fresh = false;
     for (auto& c : f.copies) if (c.to) c.to->fresh = false;
-    if (first) finish_reads();
     float fx = (ex - 1) * EFB_W / 2, fy = (ey - 1) * f.pic_h / 2;  // extra picture on each side, in console pixels
     View v = {alpha, 0, 0, 0, {1, 1}};
     upload(cb_view[0], &v, sizeof v);
@@ -391,7 +470,7 @@ static void replay(Frame& f, float alpha, bool first) {
     upload(cb_view[2], &v, sizeof v);
 
     UINT stride[2] = {sizeof(Vtx), sizeof(Prev)}, off[2] = {0, 0};
-    ID3D11Buffer* vbs[2] = {f.vb, f.vb_old};
+    ID3D11Buffer* vbs[2] = {f.vb.b, f.vb_old.b};
     static const D3D11_PRIMITIVE_TOPOLOGY topo[] = {D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_PRIMITIVE_TOPOLOGY_LINELIST, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST};
     const Draw* p = 0;
     for (size_t n = 0; n < f.ops.size(); n++) {
@@ -408,13 +487,13 @@ static void replay(Frame& f, float alpha, bool first) {
         }
         if (!p) {
             ctx->IASetVertexBuffers(0, 2, vbs, stride, off);
-            ctx->IASetIndexBuffer(f.ib, DXGI_FORMAT_R32_UINT, 0);
+            ctx->IASetIndexBuffer(f.ib.b, DXGI_FORMAT_R32_UINT, 0);
             ctx->IASetInputLayout(layout);
             ctx->VSSetShader(vs_gx, 0, 0);
         }
-        if (!p || p->vblock != d.vblock) ctx->VSSetConstantBuffers(0, 1, &f.vcb[d.vblock]);
-        if (!p || p->pblock != d.pblock) ctx->PSSetConstantBuffers(0, 1, &f.pcb[d.pblock]);
-        if (!p || p->shader != d.shader) ctx->PSSetShader(d.shader, 0, 0);
+        if (!p || p->vblock != d.vblock) bind_vs(f.vcb, d.vblock);
+        if (!p || p->pblock != d.pblock) bind_ps(f.pcb, d.pblock);
+        if (!p || p->shader != d.shader) ctx->PSSetShader(d.shader->get(), 0, 0);
         if (!p || p->topo != d.topo) ctx->IASetPrimitiveTopology(topo[d.topo]);
         if (!p || p->blend != d.blend) ctx->OMSetBlendState(d.blend, 0, 0xFFFFFFFF);
         if (!p || p->depth != d.depth) ctx->OMSetDepthStencilState(d.depth, 0);
@@ -462,7 +541,7 @@ void save_bmp(ID3D11Texture2D* src, const char* path) {
     D3D11_TEXTURE2D_DESC d;
     src->GetDesc(&d);
     d.Usage = D3D11_USAGE_STAGING;
-    d.BindFlags = 0;
+    d.BindFlags = d.MiscFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ID3D11Texture2D* t;
     HR(dev->CreateTexture2D(&d, 0, &t));
@@ -505,20 +584,40 @@ static bool fit_window() {  // false while the window is minimised
     g_shape[0] = ex;
     g_shape[1] = ey;
     if (rc.right == back_w && rc.bottom == back_h && back_rtv) return true;
-    rel(back_rtv);
-    back_rtv = 0;
     ctx->OMSetRenderTargets(0, 0, 0);
-    HR(swap->ResizeBuffers(3, rc.right, rc.bottom, DXGI_FORMAT_UNKNOWN, 0));
-    ID3D11Texture2D* bb;
-    HR(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb));
-    HR(dev->CreateRenderTargetView(bb, 0, &back_rtv));
-    bb->Release();
+    if (g_12.on) {
+        for (int i = 0; i < 3; i++) { rel(g_12.rtv[i]); rel(g_12.tex[i]); }
+        ctx->Flush();
+        HR(g_12.queue->Signal(g_12.fence, ++g_12.passed));  // the old pictures may still be in use
+        HR(g_12.fence->SetEventOnCompletion(g_12.passed, g_12.idle));
+        WaitForSingleObject(g_12.idle, INFINITE);
+        HR(swap->ResizeBuffers(3, rc.right, rc.bottom, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
+        D3D11_RESOURCE_FLAGS use = {D3D11_BIND_RENDER_TARGET};
+        for (int i = 0; i < 3; i++) {
+            ID3D12Resource* r;
+            HR(swap->GetBuffer(i, __uuidof(ID3D12Resource), (void**)&r));
+            HR(g_12.on->CreateWrappedResource(r, &use, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_PRESENT, __uuidof(ID3D11Resource), (void**)&g_12.tex[i]));
+            HR(dev->CreateRenderTargetView(g_12.tex[i], 0, &g_12.rtv[i]));
+            r->Release();
+        }
+        back_rtv = g_12.rtv[0];  // show() takes the one whose turn it is
+    } else {
+        rel(back_rtv);
+        back_rtv = 0;
+        HR(swap->ResizeBuffers(3, rc.right, rc.bottom, DXGI_FORMAT_UNKNOWN, 0));
+        ID3D11Texture2D* bb;
+        HR(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb));
+        HR(dev->CreateRenderTargetView(bb, 0, &back_rtv));
+        bb->Release();
+    }
     back_w = rc.right;
     back_h = rc.bottom;
     return true;
 }
 static void show(Frame& f, int fps, const char* shot) {
     float black[4] = {};
+    UINT turn = g_12.on ? g_12.swap->GetCurrentBackBufferIndex() : 0;
+    if (g_12.on) { g_12.on->AcquireWrappedResources(&g_12.tex[turn], 1); back_rtv = g_12.rtv[turn]; }
     ctx->ClearRenderTargetView(back_rtv, black);
     if (f.out) {
         Target& t = copy_target(*f.out, f.out->fresh ? !f.out->front : f.out->front);
@@ -541,11 +640,18 @@ static void show(Frame& f, int fps, const char* shot) {
     }
     if (shot) {  // what the player sees, after the picture settings
         ID3D11Texture2D* bb;
-        HR(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb));
+        if (g_12.on) HR(g_12.tex[turn]->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bb));
+        else HR(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb));
         save_bmp(bb, shot);
         bb->Release();
     }
+    if (g_12.on) {
+        ctx->OMSetRenderTargets(0, 0, 0);
+        g_12.on->ReleaseWrappedResources(&g_12.tex[turn], 1);
+        ctx->Flush();
+    }
     swap->Present(g_set.vsync, 0);
+    if (g_12.on) WaitForSingleObject(g_12.turn, 100);  // DirectX 11 waits by itself (SetMaximumFrameLatency)
     static const char* smoke = getenv("DC_SMOKE");  // the launcher's test of a fresh build: hidden, over after so many pictures
     if (++g_pictures == (smoke ? (u32)atoi(smoke) : 0)) { logf("smoke test passed\n"); TerminateProcess(GetCurrentProcess(), 0); }
 }
@@ -556,9 +662,6 @@ static std::condition_variable g_taken, g_pushed;
 static std::deque<Frame*> g_queue;   // recorded, not drawn yet
 static std::vector<Frame*> g_done;
 static u32 g_newest;
-static std::atomic<u32> g_fields;
-static u32 g_shown_id = ~0u;  // the frame shown last, which may not have got here yet
-static double g_shown_at;
 
 Frame* render_recycle() {
     std::lock_guard<std::mutex> lk(g_lock);
@@ -571,7 +674,6 @@ Frame* render_recycle() {
     f->draws.clear(); f->copies.clear(); f->ops.clear();
     f->out.reset();
     f->ready = false;
-    f->shown = 0;
     f->nodes.clear(); f->tris.clear(); f->prevs.clear();
     f->leaves[0] = f->leaves[1] = 0;
     return f;
@@ -579,26 +681,15 @@ Frame* render_recycle() {
 void render_push(Frame* f) {
     std::unique_lock<std::mutex> lk(g_lock);
     g_taken.wait(lk, [] { return g_queue.size() < 3; });
-    if (f->id == g_shown_id) f->shown = g_shown_at;
+    f->came = real_seconds();
     g_queue.push_back(f);
     g_newest = f->id;
     lk.unlock();
     g_pushed.notify_one();
 }
-void render_show(u32 id, double at) {
-    g_fields++;
-    {
-        std::lock_guard<std::mutex> lk(g_lock);
-        for (Frame* f : g_queue) if (f->id == id) f->shown = at;
-        g_shown_id = id;
-        g_shown_at = at;
-    }
-    g_pushed.notify_one();
-}
-
 static void render_thread() {
     Frame* f = 0;
-    double began = 0, span = 1 / 30.0, next = 0, log_at = 0, fps_at = 0;
+    double began = 0, span = 1 / 30.0, period = span, came = 0, next = 0, log_at = 0, fps_at = 0;
     u32 log_pics = 0, log_games = 0, log_draws = 0, games = 0, fps_pics = 0;
     int fps = 0, shot_every = getenv("DC_SHOTS") ? atoi(getenv("DC_SHOTS")) : 0, burst_at = 0, burst_n = 0;
     double t_replay = 0, t_show = 0;
@@ -609,15 +700,19 @@ static void render_thread() {
         bool first = false;
         {
             std::unique_lock<std::mutex> lk(g_lock);
-            // The next frame starts when the console would have shown it, or when newer ones are already waiting.
-            auto due = [&] { return !g_queue.empty() && (g_queue.front()->shown || g_queue.size() > 1); };
+            // The next frame starts when the way to this one is over, or when newer ones are already waiting.
+            auto due = [&] { return !g_queue.empty() && (!g_set.fps || g_queue.size() > 1 || real_seconds() >= began + span); };
             if (!f || last_alpha >= 1) g_pushed.wait_for(lk, std::chrono::milliseconds(!f ? 100 : 4), due);
             if (due()) {
                 Frame* n = g_queue.front();
                 g_queue.pop_front();
-                double now = n->shown ? n->shown : real_seconds(), gap = now - began;
-                if (gap > 0.008 && gap < 0.1) span = gap;
-                began = now;
+                // The game's frames come unevenly, but must move evenly: they take the average time, corrected a little so that the next one is ready 4 ms before its turn.
+                double now = real_seconds(), turn = began + span, gap = n->came - came, early = turn - n->came;
+                came = n->came;
+                if (gap > 0.008 && gap < 0.1) period += 0.05 * (gap - period);
+                began = early < 0 || now < turn || now - turn > 0.1 ? now : turn;
+                early = early < 0 ? 0 : early > 0.1 ? 0.1 : early;
+                span = period - 0.1 * (early - 0.004);
                 if (f) {
                     for (auto& c : f->copies) if (c.to && c.to->fresh) { c.to->front = !c.to->front; c.to->fresh = false; }
                     g_done.push_back(f);
@@ -647,7 +742,7 @@ static void render_thread() {
         replay(*f, alpha, first);
         double t1 = real_seconds();
         char shot[64] = "";
-        if (shot_every && g_fields >= shot_at) { sprintf(shot, "shot_%06u.bmp", (u32)g_fields); shot_at = (g_fields / shot_every + 1) * shot_every; }
+        if (shot_every && f->id >= shot_at) { sprintf(shot, "shot_%06u.bmp", f->id); shot_at = (f->id / shot_every + 1) * shot_every; }
         if (first && burst_n > 0 && now_seconds() >= burst_at) {
             burst_n--;
             if (getenv("DC_LOOKS")) {  // the same picture without, with each and with all of the extra effects; again DC_LOOKS seconds later

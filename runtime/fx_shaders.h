@@ -13,6 +13,10 @@ cbuffer F : register(b0) {
     float4 px;       // texel of the effect picture, texel of the full picture
     float4 more;     // alpha, layer to look at (tests)
     float4 fogc;
+    float4 re[3];    // view space of this moment -> view space of the previous picture
+    float4 un0;      // un of the previous picture
+    float4 keep;     // how much of it stays: still things, moving things; z = shifts the dither pattern
+    float4 fwd[3];   // the frame of the game -> this moment, the other way round than back
 };
 Texture2D zt : register(t0);
 Texture2D nt : register(t1);      // normal; a = 0 nothing, 1/3 still, 2/3 moving
@@ -23,6 +27,8 @@ Texture2D lt : register(t5);
 Buffer<float4> nodes : register(t6);  // two per node: low, high; heap order, root at 1
 Buffer<float4> tris : register(t7);   // three per triangle: corner + colour, edge + place in prevs, edge
 Buffer<float4> prevs : register(t8);
+Texture2D h0 : register(t9);      // the previous picture's light (a = distance) and reflections
+Texture2D h1 : register(t10);
 SamplerState smp : register(s0);
 SamplerState near_ : register(s1);
 struct O { float4 pos : SV_Position; float2 uv : UV; };
@@ -38,7 +44,7 @@ float3 pos(float2 uv, float w) { float2 n = float2(uv.x * 2 - 1, 1 - uv.y * 2); 
 float3 screen(float3 p) { float2 n = (p.xy / -p.z - un.zw) / un.xy; return float3(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5, -p.z); }
 float3 now(float3 p) { return float3(dot(back[0], float4(p, 1)), dot(back[1], float4(p, 1)), dot(back[2], float4(p, 1))); }
 float3 turn(float3 p) { return float3(dot(back[0].xyz, p), dot(back[1].xyz, p), dot(back[2].xyz, p)); }
-float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p), float2(0.06711056, 0.00583715)))); }
+float noise(float2 p) { return frac(52.9829189 * frac(dot(floor(p), float2(0.06711056, 0.00583715))) + keep.z); }
 
 // ---- rays against the triangles of the scene
 bool box(float3 lo, float3 hi, float3 o, float3 inv, float tmax) {
@@ -95,13 +101,16 @@ float occlusion(float2 uv, float3 p, float3 n, float w, float dither) {
         float l = dot(v, v);
         sum += max(0.0, dot(v, n) / sqrt(l + 1e-6) - 0.08) * saturate(1.0 - l / (radius * radius));
     }
-    return saturate(1.0 - sum * 0.28);
+    return max(0.35, 1.0 - sum * 0.22);
 }
-float shadow(float3 q, float3 m, float w, float dither) {
+float shadow(float3 q, float3 m, float w, float dither, float moves) {
     float a = dither * 6.2832, e = sqrt(frac(dither * 7.13)) * 0.02, off = 0.004 * w + zz.w * 0.004;  // the sun is a small disc
     float3 s = normalize(cross(sun.xyz, float3(0.37, 0.81, 0.45))), t = cross(sun.xyz, s), dir = normalize(sun.xyz + (s * cos(a) + t * sin(a)) * e);
-    float hit = trace(tree.x, 0, 0, q + m * off + dir * off, dir, zz.w * 40, true).x;
-    return hit > 0 ? 1.0 : 0.0;
+    // a body does not shade itself close by: its few large triangles would show
+    float hit = trace(tree.x, 0, 0, q + m * off + dir * (off + moves * zz.w * 0.12), dir, zz.w * 40, true).x, dim = 1;
+    // the scenery's own shade is painted in: there a second shadow would turn it black
+    [branch] if (hit > 0) dim = trace(tree.y, tree.z, tree.w, q + m * off * 4 + dir * zz.w * 0.1, dir, zz.w * 40, true).x > 0 ? 0.35 : 1.0;
+    return hit > 0 ? dim * (1 - 0.5 * moves) : 0.0;
 }
 float shafts(float3 ray, float end, float dither) {  // ray: per unit of depth
     float3 eye = now(float3(0, 0, 0));
@@ -124,8 +133,8 @@ float4 ps_light(O i) : SV_Target {
     float solid = g.a > 0.1 && z < 1 ? fade : 0.0, facing = saturate(dot(m, sun.xyz) * 4) * sun.w;
     float x = 1, y = 0, l = 0;
     [branch] if (solid * amount.x > 0) x = occlusion(i.uv, p, n, w, dither);
-    [branch] if (solid * amount.y * facing > 0.02 && tree.x > 0) y = shadow(q, m, w, dither);
-    [branch] if (amount.w * sun.w > 0) l = shafts(turn(p) / w, min(z < 1 ? w : zz.z, zz.z * 0.8), dither) * (z < 1 ? 1.0 : 0.4);
+    [branch] if (solid * amount.y * facing > 0.02 && tree.x > 0) y = shadow(q, m, w, dither, g.a > 0.5 ? 1.0 : 0.0);
+    [branch] if (amount.w * sun.w > 0) l = shafts(turn(p) / w, min(z < 1 ? w : zz.z, zz.z * 0.8), dither) * lerp(0.2, 1.0, fade);  // the sky, drawn as a far away thing, has its haze painted in
     return float4(lerp(1.0, x, solid), y * facing * solid, l, 1);
 }
 
@@ -135,11 +144,16 @@ float4 ps_reflect(O i) : SV_Target {
     if (g.a < 0.1 || z >= 1 || w > zz.z) return 0;
     float3 p = pos(i.uv, w), n = turn(normalize(g.xyz * 2 - 1)), q = now(p), v = normalize(q - now(float3(0, 0, 0)));
     float flat_ = smoothstep(0.75, 0.95, dot(n, up.xyz));
-    float3 base = ct.SampleLevel(smp, i.uv, 0).rgb;
+    // how dark the floor is around here; point by point, the texture's own pattern would show in the reflection
+    float3 base = 0;
+    float a = noise(i.pos.xy) * 6.2832, wide = min(zz.w * 0.2 / (w * abs(un.y)) * 0.5, 0.04);
+    [unroll] for (int j = 0; j < 8; j++) {
+        float2 to = i.uv + float2(cos(a + j * 2.39996) * abs(un.y / un.x), sin(a + j * 2.39996) * 0.5) * sqrt((j + 0.5) / 8.0) * wide;
+        base += ct.SampleLevel(smp, to, 0).rgb / 8;
+    }
     float dark = 1 - smoothstep(0.35, 0.8, dot(base, float3(0.3, 0.59, 0.11)));
     float graze = pow(1 - saturate(dot(-v, n)), 4), k = flat_ * dark * (0.10 + 0.9 * graze) * saturate(2 - 2 * w / zz.z);
     if (k < 0.02) return 0;
-    float a = noise(i.pos.xy) * 6.2832;
     float3 dir = reflect(v, normalize(n + float3(cos(a), 0, sin(a)) * 0.012));
     float3 o = q + n * (0.004 * w + 0.01);
     float2 s = trace(tree.y, tree.z, tree.w, o, dir, zz.z, false), m = trace(tree.x, 0, 0, o, dir, s.x > 0 ? s.x : zz.z, false);
@@ -150,11 +164,12 @@ float4 ps_reflect(O i) : SV_Target {
         c = float3(packed & 255, packed >> 8 & 255, packed >> 16 & 255) / 255 * 0.7;
     }
     // where the hit is on screen, its real colour is there too
-    float3 hit = q + dir * (s.x > 0 ? s.x : zz.z), e = screen(hit);
+    float3 hit = q + dir * (s.x > 0 ? s.x : zz.z), e = screen(float3(dot(fwd[0], float4(hit, 1)), dot(fwd[1], float4(hit, 1)), dot(fwd[2], float4(hit, 1))));
     if (e.z > 0 && all(e.xy > 0.01) && all(e.xy < 0.99)) {
         float there = wat(e.xy);
-        float2 edge = saturate(min(e.xy, 1 - e.xy) * 12);
-        if (s.x > 0 ? abs(there - e.z) < 0.03 * e.z + zz.w * 0.1 : there > zz.z) c = lerp(c, ct.SampleLevel(smp, e.xy, 0).rgb, edge.x * edge.y);
+        float2 edge = smoothstep(0, 0.15, min(e.xy, 1 - e.xy));
+        float room = 0.02 * e.z + zz.w * 0.1, sure = s.x > 0 ? 1 - smoothstep(room, room * 3, abs(there - e.z)) : smoothstep(0.7, 1.0, there / zz.z);
+        c = lerp(c, ct.SampleLevel(smp, e.xy, 0).rgb, edge.x * edge.y * sure);
     }
     return float4(c * k, k);
 }
@@ -170,6 +185,28 @@ float4 ps_blur(O i) : SV_Target {
         sum += k;
     }
     return c / sum;
+}
+
+// Mixes in the previous picture, found where the camera had each surface then: one ray per point is too few and flickers.
+struct Two { float4 l : SV_Target0; float4 r : SV_Target1; };
+Two ps_settle(O i) {
+    Two o;
+    float w = wat(i.uv);
+    float3 p = pos(i.uv, w);
+    float4 l = ft.SampleLevel(near_, i.uv, 0), r = rt.SampleLevel(near_, i.uv, 0), l0 = l, l1 = l, r0 = r, r1 = r;
+    [unroll] for (int k = 0; k < 9; k++) {
+        float2 at = i.uv + (float2(k % 3, k / 3) - 1) * px.xy;
+        float4 a = ft.SampleLevel(near_, at, 0), b = rt.SampleLevel(near_, at, 0);
+        l0 = min(l0, a); l1 = max(l1, a); r0 = min(r0, b); r1 = max(r1, b);
+    }
+    float3 b = float3(dot(re[0], float4(p, 1)), dot(re[1], float4(p, 1)), dot(re[2], float4(p, 1)));
+    float d = max(-b.z, 1e-3);
+    float2 n = (b.xy / d - un0.zw) / un0.xy, u = float2(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5), in_ = step(abs(u - 0.5), 0.5);
+    float same = 1 - smoothstep(0.03, 0.08, abs(h0.SampleLevel(near_, u, 0).a - d) / d);
+    float old = (nt.SampleLevel(near_, i.uv, 0).a > 0.5 ? keep.y : keep.x) * in_.x * in_.y * same;
+    o.l = float4(lerp(l.xyz, clamp(h0.SampleLevel(smp, u, 0).xyz, l0.xyz - 0.05, l1.xyz + 0.05), old), w);
+    o.r = lerp(r, clamp(h1.SampleLevel(smp, u, 0), r0 - 0.02, r1 + 0.02), old);
+    return o;
 }
 
 float4 ps_compose(O i) : SV_Target {
@@ -191,7 +228,7 @@ float4 ps_compose(O i) : SV_Target {
         return float4(more.y == 1 ? g.rgb : more.y == 2 ? l.xxx : more.y == 3 ? l.yyy : more.y == 4 ? r.rgb : more.y == 5 ? l.zzz : more.y == 6 ? g.aaa : more.y == 7 ? lt.SampleLevel(near_, i.uv, 0).rrr : frac(w / 50).xxx, 1);
     }
     c.rgb *= lerp(1, l.x, amount.x);
-    c.rgb *= lerp(float3(1, 1, 1), float3(0.36, 0.40, 0.48), l.y * amount.y);
+    c.rgb *= lerp(float3(1, 1, 1), float3(0.44, 0.48, 0.56), l.y * amount.y);
     c.rgb = c.rgb * (1 - r.a * amount.z) + r.rgb * amount.z;
     float air = saturate(l.z * amount.w);
     c.rgb += float3(1, 0.93, 0.80) * air * (1 - c.rgb * 0.6);

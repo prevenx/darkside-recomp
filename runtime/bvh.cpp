@@ -4,6 +4,15 @@
 #include <algorithm>
 #include <unordered_set>
 
+// Runs work(from, to) over 0..n on four threads; the parts begin at multiples of four, a leaf's worth of triangles.
+template <class F> static void split(u32 n, F work) {
+    u32 part = n / 16 * 4 + 4;
+    std::future<void> rest[3];
+    for (u32 i = 0; i < 3; i++) rest[i] = std::async(std::launch::async, work, std::min(n, part * (i + 1)), std::min(n, part * (i + 2)));
+    work(0, std::min(n, part));
+    for (auto& r : rest) r.get();
+}
+
 static void append(Frame& f, const std::vector<float>& eye, bool moving, u32& leaves) {
     struct Key { u32 code, tri; };
     static std::vector<Key> keys, tmp;
@@ -39,14 +48,14 @@ static void append(Frame& f, const std::vector<float>& eye, bool moving, u32& le
     if (!n) return;
     auto spread = [](u32 v) { v = (v | v << 16) & 0x030000FF; v = (v | v << 8) & 0x0300F00F; v = (v | v << 4) & 0x030C30C3; return (v | v << 2) & 0x09249249; };
     keys.resize(n);
-    for (u32 t = 0; t < n; t++) {
+    split(n, [&](u32 from, u32 to) { for (u32 t = from; t < to; t++) {
         u32 code = 0;
         for (int a = 0; a < 3; a++) {
             float m = (eye[corner[t * 3] * 3 + a] + eye[corner[t * 3 + 1] * 3 + a] + eye[corner[t * 3 + 2] * 3 + a]) / 3;
             code |= spread((u32)std::min(1023.0f, (m - lo[a]) / (hi[a] - lo[a] + 1e-6f) * 1024)) << a;
         }
         keys[t] = {code, t};
-    }
+    } });
     tmp.resize(n);
     for (int shift = 0; shift < 30; shift += 10) {  // radix sort
         u32 count[1025] = {};
@@ -62,7 +71,7 @@ static void append(Frame& f, const std::vector<float>& eye, bool moving, u32& le
     f.tris.resize(tri0 + leaves * 4 * 12);
     float* N = f.nodes.data() + node0;
     for (u32 i = 0; i < leaves * 2; i++) for (int a = 0; a < 3; a++) { N[i * 8 + a] = 1e30f; N[i * 8 + 4 + a] = -1e30f; }
-    for (u32 s = 0; s < n; s++) {
+    auto fill = [&](u32 from, u32 to) { for (u32 s = from; s < to; s++) {
         u32 t = keys[s].tri;
         const Draw& d = *owner[t];
         float* o = f.tris.data() + tri0 + s * 12;
@@ -92,7 +101,9 @@ static void append(Frame& f, const std::vector<float>& eye, bool moving, u32& le
             for (int k = 0; k < 3; k++) for (int a = 0; a < 4; a++) f.prevs.push_back(a == 3 ? 0 : k ? q[k][a] - q[0][a] : q[0][a]);
             o[7] = (float)(f.prevs.size() / 12);
         }
-    }
+    } };
+    if (moving) fill(0, n);  // adds to f.prevs in order
+    else split(n, fill);
     for (u32 i = leaves - 1; i; i--)
         for (int a = 0; a < 3; a++) {
             N[i * 8 + a] = std::min(N[i * 16 + a], N[i * 16 + 8 + a]);

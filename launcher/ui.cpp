@@ -23,7 +23,7 @@ static float g_dt;
 // ---------------------------------------------------------------- settings
 struct Opt { const char* key; int def, v; };
 static Opt g_opt[] = {
-    {"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"pixelated", 0}, {"tex_hd", 0}, {"tex_dump", 0}, {"relief", 0}, {"gloss", 0},
+    {"api", 0}, {"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"pixelated", 0}, {"tex_hd", 0}, {"tex_dump", 0}, {"relief", 0}, {"gloss", 0},
     {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"hdr", 0}, {"hdr_white", 200}, {"hdr_peak", 800},
     {"fullscreen", 0}, {"width", 1280}, {"height", 720}, {"aspect", 0}, {"hud", 100}, {"fps", 240}, {"vsync", 0}, {"show_fps", 0},
     {"brightness", 0}, {"contrast", 100}, {"gamma", 100}, {"saturation", 100}, {"volume", 100},
@@ -398,10 +398,20 @@ static bool save_settings() {
     return ok;
 }
 // Wine's own Direct3D 11 is much slower for this game than DXVK. If a Proton or DXVK is installed on this computer, its two files are
-// copied next to the game. Returns whether they are there.
-static bool dxvk() {
-    if (!on_wine()) return false;
+// copied next to the game. Returns whether they are there. On Windows they make the game stall whenever something new comes into view,
+// and Windows would load them without asking: there they are set aside as *.wine.dll, unless the player has chosen Vulkan.
+static bool dxvk(bool want) {
+    for (const wchar_t* a : {L"\\d3d11", L"\\dxgi"}) {
+        std::wstring used = g_dir + a + L".dll", aside = g_dir + a + L".wine.dll";
+        if (want && !exists(used)) MoveFileW(aside.c_str(), used.c_str());
+        if (!want && exists(used)) {
+            SetFileAttributesW(aside.c_str(), FILE_ATTRIBUTE_NORMAL);
+            MoveFileExW(used.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+    if (!want) return false;
     if (exists(g_dir + L"\\d3d11.dll") && exists(g_dir + L"\\dxgi.dll")) return true;
+    if (!on_wine()) return false;
     std::error_code e;
     std::vector<fs::path> found;
     for (auto& home : fs::directory_iterator("Z:\\home", e)) {
@@ -419,6 +429,7 @@ static bool dxvk() {
     }
     return false;
 }
+static const char* NO_DXVK = "Vulkan needs DXVK: put its 64-bit d3d11.dll and dxgi.dll next to Launcher.exe, or choose DirectX 11 or 12.";
 static void open_page(int p);
 static void play(bool safe) {
     if (g_game || g_state == 1) return;
@@ -434,11 +445,10 @@ static void play(bool safe) {
         ini_put(f, L"game", "fps", L"0");
         SetEnvironmentVariableW(L"DC_INI", f.c_str());
     }
-    if (on_wine()) {
-        bool fast = !safe && dxvk();
-        SetEnvironmentVariableW(L"WINEDLLOVERRIDES", fast ? L"d3d11,dxgi=n,b" : L"d3d11,dxgi=b");
-        SetEnvironmentVariableW(L"DXVK_HDR", val("hdr") && !safe ? L"1" : 0);
-    }
+    bool vulkan = val("api") == 2 && !safe, fast = dxvk(on_wine() || vulkan) && !safe;
+    if (vulkan && !fast && !on_wine()) { say(NO_DXVK); return; }
+    if (on_wine()) SetEnvironmentVariableW(L"WINEDLLOVERRIDES", fast ? L"d3d11,dxgi=n,b" : L"d3d11,dxgi=b");
+    SetEnvironmentVariableW(L"DXVK_HDR", val("hdr") && !safe ? L"1" : 0);
     SECURITY_ATTRIBUTES sa = {sizeof sa, 0, TRUE};
     HANDLE log = CreateFileW(log_file().c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, 0);
     STARTUPINFOW si = {sizeof si};
@@ -514,8 +524,9 @@ static void page_graphics() {
     next_column();
     heading("Lighting");
     slider("ao", "Ambient occlusion", 0, 100, 5, "%", "Soft shadows in corners and under objects. Cheap.", "Off");
-    slider("rt_shadows", "Ray traced shadows", 0, 100, 5, "%", "Shadows of characters, traced along the sunlight. Replaces the coarse original shadows.", "Off");
-    slider("rt_reflect", "Ray traced reflections", 0, 100, 5, "%", "Dark and wet floors reflect their surroundings. The most demanding effect.", "Off");
+    slider("rt_shadows", "Ray traced shadows (experimental)", 0, 100, 5, "%", "Shadows of characters, traced along the sunlight. Replaces the coarse original shadows.", "Off");
+    slider("rt_reflect", "Ray traced reflections (experimental)", 0, 100, 5, "%", "Dark and wet floors reflect their surroundings. The most demanding effect.", "Off");
+    note("Ray tracing is experimental and still has many bugs: reflections can flicker and some places can look too dark. If something looks wrong, turn the reflections off first, then the shadows.", val("rt_shadows") || val("rt_reflect") ? INK : DIM);
     slider("shafts", "Volumetric light", 0, 100, 5, "%", "Shafts of sunlight in dusty air.", "Off");
     end_columns();
     heading("Textures and characters");
@@ -548,6 +559,13 @@ static void page_screen() {
     choose("aspect", "Screen shape", {"16:9 (original)", "Match window", "16:10", "4:3", "21:9 ultrawide", "32:9 super ultrawide", "9:16 portrait"}, {0, 2, 3, 1, 4, 5, 6}, "Shows more to the sides or above and below, without stretching. \"Match window\" fits any monitor.");
     slider("hud", "HUD distance to edges", 0, 100, 5, "%", "0% keeps the HUD in the 16:9 area in the middle, 100% puts it at the screen edges.");
     next_column();
+    if (!on_wine()) {  // there it is always DXVK
+        heading("Graphics interface");
+        choose("api", "Play with", {"DirectX 11", "DirectX 12", "Vulkan"}, {0, 1, 2}, "The picture is the same with each. If one runs badly or not at all on your computer, try another.");
+        bool have = true;
+        for (const wchar_t* a : {L"\\d3d11", L"\\dxgi"}) have &= exists(g_dir + a + L".dll") || exists(g_dir + a + L".wine.dll");
+        if (val("api") == 2 && !have) note(NO_DXVK);
+    }
     heading("Frame rate");
     choose("fps", "FPS limit", {"Original (30/60)", "60", "120", "144", "165", "240", "360", "Unlimited"}, {0, 60, 120, 144, 165, 240, 360, 1000}, "Only the picture gets smoother; the game runs at the same speed with every choice.");
     check("vsync", "VSync", "Prevents tearing, but the monitor then limits the FPS.");

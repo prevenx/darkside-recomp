@@ -177,6 +177,6 @@ std::string gen_ps(const PsKey& k) {
         else if (ft == 7) out("f = 1 - f; f = exp2(-8 * f * f);\n");
         out("int fi = int(round(f * 256)); prev.rgb = (prev.rgb * (256 - fi) + fogc.rgb * fi) >> 8;\n");
     }
-    out("o.c = prev / 255.0; o.a = surf >= 1 ? float4(bump * 0.5 + 0.5, surf / 3) : o.c.a;\n%sreturn o;\n}\n", k.dstalpha ? "o.c.a = misc.z / 255.0;\n" : "");
+    out("o.c = prev / 255.0; o.a = surf >= 1 ? float4(nrm * 0.5 + 0.5, surf / 3) : o.c.a;\n%sreturn o;\n}\n", k.dstalpha ? "o.c.a = misc.z / 255.0;\n" : "");
     return s;
 }

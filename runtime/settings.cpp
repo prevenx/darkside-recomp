@@ -20,6 +20,7 @@ void settings_load() {
         int v = (int)GetPrivateProfileIntA("game", key, def, path.c_str());
         return v < lo ? lo : v > hi ? hi : v;
     };
+    g_set.api = num("api", 0, 0, 2);
     g_set.scale = num("scale", 2, 1, 6);
     g_set.fullscreen = num("fullscreen", 0, 0, 1);
     g_set.width = num("width", 1280, 640, 7680);

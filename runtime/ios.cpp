@@ -61,6 +61,20 @@ static bool disc_read(u64 off, u32 len, u8* out) {
             for (const char* m = marks; m && n < 8; m = strchr(m, ',') ? strchr(m, ',') + 1 : 0, n++)
                 if (!g_mark[n] && f.path.find(std::string(m, strcspn(m, ","))) != std::string::npos) g_mark[n] = now_seconds();
         }
+        if (f.path.size() > 7 && !f.path.compare(f.path.size() - 7, 7, ".txtres")) {  // the messages, with keys in place of Wii buttons
+            static std::vector<u8> text;
+            static size_t whose = (size_t)-1;
+            if (whose != i) {
+                DWORD got = 0;
+                text.resize(f.size);
+                SetFilePointer(g_open, 0, 0, FILE_BEGIN);
+                if (!ReadFile(g_open, text.data(), f.size, &got, 0) || got != f.size) return false;
+                prompt_text(text);
+                whose = i;
+            }
+            memcpy(out + (from - off), text.data() + (from - f.off), to - from);
+            continue;
+        }
         LARGE_INTEGER at;
         at.QuadPart = (s64)(from - f.off);
         DWORD got = 0;

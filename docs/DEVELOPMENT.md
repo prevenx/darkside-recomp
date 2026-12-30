@@ -46,8 +46,9 @@ DarksideRecomp/
 | `runtime/hooks.cpp` | Native replacements for guest functions, including the Wii Remote |
 | `runtime/gx.cpp` | Records GPU commands as frames, recognises the HUD, matches objects between frames |
 | `runtime/gx_tev.cpp` | Material shaders |
-| `runtime/render.cpp` | Draws on its own thread, in between two game frames |
+| `runtime/render.cpp` | Draws on its own thread, in between two game frames; opens DirectX 11 or, through D3D11On12, DirectX 12 |
 | `runtime/fx.cpp`, `fx_shaders.h`, `bvh.cpp` | Ambient occlusion, ray tracing, volumetric light |
+| `runtime/prompts.cpp` | Shows mouse and keys instead of Wii buttons, in the pictures and the English sentences |
 | `runtime/hdtex.cpp` | Texture enlargement, texture packs and texture export |
 | `runtime/patches.cpp` | Data patches |
 | `runtime/settings.cpp` | Reads `settings.ini` |

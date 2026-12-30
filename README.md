@@ -20,7 +20,8 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 | **HD textures** | Automatic enlargement up to 4×, and support for your own texture packs |
 | **High frame rate** | 60 to 360 fps or unlimited, at the original game speed |
 | **High resolution** | 1× (480p) to 6× (2880p) |
-| **Mouse and keyboard** | Mouse aiming, 20 configurable keys, seven crosshairs |
+| **Mouse and keyboard** | Mouse aiming, 20 configurable keys, seven crosshairs. The prompts in the game show your own keys instead of the Wii buttons |
+| **DirectX 11, DirectX 12 or Vulkan** | Choose in the launcher under Display & HUD |
 
 ### In development
 
@@ -54,7 +55,7 @@ These are **not part of the current version yet**:
 ### Ray tracing and lighting
 
 > [!WARNING]
-> **Ray tracing is experimental and still has many bugs.** Reflections can flicker, and some areas can become too dark. If something looks wrong, turn off ray traced reflections first, then ray traced shadows.
+> **Ray tracing is experimental and still has many bugs.** The worst flicker and the oddly dark areas are fixed in the tested stage, but others can still look wrong. If something looks wrong, turn off ray traced reflections first, then ray traced shadows.
 
 - **Ray traced shadows** of characters, which replace the coarse original shadows.
 - **Ray traced reflections** on dark and wet floors. This is the most demanding effect.
@@ -62,7 +63,7 @@ These are **not part of the current version yet**:
 - **Surface relief and gloss** for skin, cloth, wood and stone.
 
 > [!NOTE]
-> Ray tracing also needs a capable computer. It runs in normal Direct3D 11 shaders, so a card without ray tracing hardware can use it too, but that hardware does not make it faster. All of these effects are off by default.
+> Ray tracing also needs a capable computer. It runs in ordinary shaders, so a card without ray tracing hardware can use it too, but that hardware does not make it faster. All of these effects are off by default.
 
 ### Textures
 
@@ -85,7 +86,7 @@ These are **not part of the current version yet**:
 | Two players | Not supported: only one Wii Remote is emulated |
 | Sound | Works; quality not compared with the console |
 | HDR | Written, but not tested on an HDR monitor |
-| Ray tracing | Experimental; flickering reflections and dark areas are known bugs |
+| Ray tracing | Experimental; checked in one stage only |
 | DLSS, FSR, XeSS and frame generation | In development, not available yet |
 | Texture HD+ | Planned for a later date |
 | European and Japanese versions | Not supported |
@@ -101,7 +102,7 @@ These are **not part of the current version yet**:
 | **Preset** | Low | Medium | High (ray traced shadows) | Ultra (shadows and reflections) |
 | **Screen** | 1280×720 | 1920×1080 | 1920×1080 | 2560×1440 |
 
-**These are estimates.** Only one computer has been measured: a Ryzen 5 5600 with an RX 6700 XT and 16 GB of memory. With all ray tracing effects on, 4× resolution and a 2560×1440 window, it reached about 125 to 170 fps in the tested stage (Windows 11, with DXVK). If your computer is slower, turn off ray traced reflections first, then lower the render resolution.
+**These are estimates.** Only one computer has been measured: a Ryzen 5 5600 with an RX 6700 XT and 16 GB of memory. With all ray tracing effects on, 4× resolution and a 2560×1440 window, it reached about 185 to 210 fps in the tested stage (Windows 11), with little difference between DirectX 11, DirectX 12 and Vulkan. If your computer is slower, turn off ray traced reflections first, then lower the render resolution.
 
 Every computer also needs:
 
@@ -159,6 +160,12 @@ Aiming always uses the mouse. All keys can be changed in the launcher.
 | Buttons 1 / 2 | 1 / 2 |
 | Home | H |
 | Full screen | F11 or Alt+Enter |
+
+Prompts in French and Spanish show the right keys as pictures, but their sentences can still mention the Wii Remote.
+
+## DirectX 11, DirectX 12 and Vulkan
+
+The game is drawn with DirectX 11 calls. **DirectX 12** passes them through D3D11On12, which is part of Windows. **Vulkan** passes them through [DXVK](https://github.com/doitsujin/dxvk) (zlib licence), which is not part of this repository: put its 64-bit `d3d11.dll` and `dxgi.dll` next to `Launcher.exe`. If DirectX 12 cannot start, the game uses DirectX 11.
 
 ## If something goes wrong
 

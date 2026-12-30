@@ -85,5 +85,5 @@ void hook_kpad_read(Ctx* c) {
     sb(p + 0x5C, 1);   // Nunchuk attached
     sb(p + 0x5E, 2);   // pointer sees both sensor bar ends
     sb(p + 0x5F, 5);   // accelerometer + pointer + Nunchuk
-    f(0x60, in.stick_x); f(0x64, in.stick_y); f(0x6C, -1); f(0x74, 1);
+    f(0x60, in.stick_x); f(0x64, in.stick_y); f(0x68, wave * 0.5f); f(0x6C, -1 + wave); f(0x70, wave * 0.5f); f(0x74, 1 + fabsf(wave)); f(0x78, fabsf(wave));  // some moments ask to wave the Nunchuk
 }

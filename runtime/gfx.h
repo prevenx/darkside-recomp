@@ -4,6 +4,7 @@
 #include "runtime.h"
 #include <windows.h>
 #include <d3d11.h>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,6 +28,11 @@ struct Prev { float pos[3]; u32 col; };  // the same vertex one game frame earli
 struct VsConst { float tex[64][4], nrm[32][4], post[64][4]; u32 light[32][4], reg[24][4]; float vp[4], depth[4]; };
 struct PsConst { s32 col[4][4], konst[4][4]; float dim[8][4], su[8][4]; s32 ind[6][4]; float fog[4]; s32 fogc[4]; s32 misc[4]; };
 
+// Memory on the graphics card for one kind of data of a frame. It is kept and filled again: making it anew every frame is slow, with DirectX 12 above all.
+struct Store { ID3D11Buffer* b = 0; u32 room = 0; };
+void bind_vs(const Store& s, u32 block);
+void bind_ps(const Store& s, u32 block);
+bool store(Store& s, u32 bind, const void* data, size_t bytes);  // true if the buffer is a new one
 struct Target { ID3D11Texture2D* tex; ID3D11RenderTargetView* rtv; ID3D11ShaderResourceView* srv; int w, h; };
 
 // A copy of the EFB. Drawing alternates between two pictures, so that effects which read last frame's copy see the same one in every replay.
@@ -48,7 +54,7 @@ struct Draw {
     int topo;            // 0 triangles, 1 lines, 2 points
     int vs, ps;          // index into the frame's constants
     int vblock, pblock;  // pairs of constants, now and before
-    ID3D11PixelShader* shader;
+    const std::shared_future<ID3D11PixelShader*>* shader;  // may still be compiling
     ID3D11ShaderResourceView* srv[8];
     ID3D11SamplerState* smp[8];
     Copy* copy[8];       // instead of srv
@@ -109,19 +115,18 @@ struct Frame {
     std::vector<float> nodes, tris, prevs;
     u32 leaves[2] = {0, 0}, node1 = 0, tri1 = 0;
     float aim[2] = {0, 0};        // pointer position the game used
-    double shown = 0;             // when the console would have put it on screen, 0 = not yet
+    double came = 0;              // when it was ready to be drawn
     // drawing side
     bool ready = false;
-    ID3D11Buffer *vb = 0, *vb_old = 0, *ib = 0;
-    ID3D11Buffer* ray_b[3] = {};
+    Store vb, vb_old, ib;
+    Store ray_b[3];
     ID3D11ShaderResourceView* ray[3] = {};
-    std::vector<ID3D11Buffer*> vcb, pcb;
+    Store vcb, pcb;  // the constants of all draws, one block after the other
     float fit[2] = {0, 0};        // screen shape the pixel constants were made for
 };
 
 void render_start();
 void render_push(Frame* f);              // takes over the frame; blocks while drawing is behind
-void render_show(u32 id, double at);     // the video interface switched to this frame
 Frame* render_recycle();                 // an old frame to fill again, or a new one
 void render_idle_wait();
 void save_bmp(ID3D11Texture2D* src, const char* path);
@@ -136,6 +141,10 @@ struct HdJob { u64 key, name; u32 w, h; bool wrap_x, wrap_y, mips; std::vector<u
 struct HdResult { u64 key, name; ID3D11ShaderResourceView* srv; };
 void hd_request(HdJob&& j);
 std::vector<HdResult> hd_ready();
+std::vector<u32> hd_enlarge(const std::vector<u32>& px, int w, int h);  // twice the size
+
+// prompts.cpp
+ID3D11ShaderResourceView* prompt_art(u64 hash, u32 w, u32 h, u32 format, const std::vector<u32>& px);
 
 void bvh_build(Frame& f, const std::vector<float>& eye, bool still);
 

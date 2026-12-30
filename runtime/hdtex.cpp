@@ -68,6 +68,8 @@ static Px enlarge(const Px& in, int w, int h, bool wrap_x, bool wrap_y) {
     return out;
 }
 
+std::vector<u32> hd_enlarge(const std::vector<u32>& px, int w, int h) { return enlarge(px, w, h, false, false); }
+
 // Sharpens without going past the neighbours, and gives rough surfaces the fine grain that the small original could not hold.
 static void refine(Px& p, int w, int h, bool grain) {
     Px in = p;

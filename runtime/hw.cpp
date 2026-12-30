@@ -123,14 +123,8 @@ static void vi_tick() {
             fired = true;
         }
     }
-    // each field start puts the current XFB on screen
     double field = lines / 2;
-    if (floor(t / field) > floor(g_vi_last / field)) {
-        u32 hi = R16(0x201C), fb = (hi & 0xFF) << 16 | R16(0x201E);
-        if (hi & 0x1000) fb <<= 5;
-        gp_run();
-        gx_present(fb);
-    }
+    if (floor(t / field) > floor(g_vi_last / field)) gp_run();
     g_vi_last = t;
     if (fired) vi_update();
 }

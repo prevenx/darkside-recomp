@@ -3,6 +3,7 @@
 #include "guest.h"
 #include <stdio.h>
 #include <string>
+#include <vector>
 
 extern Ctx* g_cpu;
 extern std::string g_data_dir;  // extracted disc (DATA)
@@ -23,6 +24,7 @@ u64 timebase();
 // settings.cpp
 enum { CROSS_STYLES = 7 };  // 0 is the game's own crosshair
 struct Settings {
+    int api;     // 0 DirectX 11, 1 DirectX 12, 2 Vulkan (DirectX 11 by DXVK, whose files the launcher puts in place)
     int scale, fullscreen, width, height, vsync, aniso, trilinear, fxaa, sharpen, brightness, contrast, gamma, saturation;
     int aspect;  // 0 16:9, 1 4:3, 2 same as the window, 3 16:10, 4 21:9, 5 32:9, 6 9:16
     int hud;     // how far the interface moves out to the edges of a wider or taller screen, percent
@@ -52,6 +54,9 @@ void dsp_set_irq(u32 bit);
 void pe_finish();
 void pe_token(u32 token, bool irq);
 
+// prompts.cpp
+void prompt_text(std::vector<u8>& file);  // turns Wii buttons in the messages into keys
+
 // ios.cpp
 void ios_init();
 void ios_request(u32 addr);  // returns through ipc_reply, possibly later
@@ -66,7 +71,6 @@ u32 dsp_mail_pop();
 
 // gx.cpp
 void gx_burst(const u8* data, u32 len);  // GP FIFO contents, in order
-void gx_present(u32 xfb_addr);
 bool gx_idle();  // nothing queued and nothing being drawn
 void hw_idle();  // sleeps up to 1 ms, less if the GPU reports something
 void gx_dump();

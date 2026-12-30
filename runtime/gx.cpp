@@ -326,6 +326,7 @@ static ID3D11ShaderResourceView* texture(u32 i, float* dim, Copy*& copy, u64& id
     u32 sum[3] = {}, some = 0;
     for (u32 i = 0; i < w * h; i += w * h / 256 + 1, some++) for (int k = 0; k < 3; k++) sum[k] += px[0][i] >> (k * 8) & 255;
     t.mean = sum[0] / some | sum[1] / some << 8 | sum[2] / some << 16;
+    if ((t.srv = levels == 1 ? prompt_art(hash, w, h, f, px[0]) : 0)) { t.still = 99; return pick(); }  // already as large as it gets
     D3D11_TEXTURE2D_DESC d = {w, h, levels, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE};
     ID3D11Texture2D* tex;
     HR(dev->CreateTexture2D(&d, sub, &tex));
@@ -475,8 +476,9 @@ static void fill_ps(PsConst& c, const float dim[8][4]) {
     c.misc[0] = bp[0xF3] & 255; c.misc[1] = bp[0xF3] >> 8 & 255; c.misc[2] = bp[0x42] & 255; c.misc[3] = (s32)(bp[0xF4] & 0xFFFFFF);
 }
 
-static ID3D11PixelShader* pixel_shader() {
-    static std::unordered_map<std::string, ID3D11PixelShader*> cache;
+// Compiling a new material takes some 30 ms. It happens beside the game, several at a time; only the drawing waits for it.
+static const std::shared_future<ID3D11PixelShader*>* pixel_shader() {
+    static std::unordered_map<std::string, std::shared_future<ID3D11PixelShader*>> cache;
     PsKey k;
     memset(&k, 0, sizeof k);
     u32 stages = (bp[0] >> 10 & 15) + 1, ind = bp[0] >> 16 & 7;
@@ -495,9 +497,9 @@ static ID3D11PixelShader* pixel_shader() {
     k.dstalpha = efb_has_alpha() && bp[0x42] >> 8 & 1;
     k.ztex = bp[0xF5] & 15;
     k.cross = g_cross && g_set.cross_tint;
-    ID3D11PixelShader*& s = cache[std::string((char*)&k, sizeof k)];
-    if (!s) s = make_ps(gen_ps(k), "main");
-    return s;
+    auto& s = cache[std::string((char*)&k, sizeof k)];
+    if (!s.valid()) s = std::async(std::launch::async, make_ps, gen_ps(k), "main");
+    return &s;
 }
 
 // Resizes the crosshair: every four vertices are one quad, scaled about its middle.
@@ -552,7 +554,7 @@ static void flush() {
         return;
     }
     static float dim[8][4];
-    static ID3D11PixelShader* ps;
+    static const std::shared_future<ID3D11PixelShader*>* ps;
     static Draw d;  // state carries over from the last drawing
     if (state_dirty) { bind_state(d); state_dirty = false; }
     if (tex_dirty) {
@@ -786,7 +788,12 @@ static void match(const Frame* a, Frame* b) {
             for (int k : it->second) {
                 if (taken[k]) continue;
                 float e;
-                if (world) { eye(*a, a->draws[k], 0, q); e = dist(p, q); }
+                if (world) {  // where it was, or where it would be if the camera kept turning as before: a fast turn is not a cut
+                    eye(*a, a->draws[k], 0, q);
+                    float r[3];
+                    for (int i = 0; i < 3; i++) r[i] = dot4(a->cam[i], q);
+                    e = fminf(dist(p, q), dist(p, r));
+                }
                 else { const float* c = a->draws[k].box; e = hypotf(c[0] + c[2] - d.box[0] - d.box[2], c[1] + c[3] - d.box[1] - d.box[3]) / 2; }
                 if (e < best_d) { best_d = e; best = k; }
             }
@@ -987,7 +994,7 @@ static void scene(const Frame* a, Frame& f) {
         break;
     }
     if (have_light) for (int k = 0; k < 3; k++) f.sun[k] = f.view[k][0] * light[0] + f.view[k][1] * light[1] + f.view[k][2] * light[2];
-    if (g_set.rt_shadows || g_set.rt_reflect) bvh_build(f, eye_now, g_set.rt_reflect != 0);
+    if (g_set.rt_shadows || g_set.rt_reflect) bvh_build(f, eye_now, true);
     if (g_cap) logf("scene: fx at %d, up %.2f %.2f %.2f, eye at %.1f %.1f %.1f, light %.2f %.2f %.2f, triangles %u moving + %u leaves, %zu moved\n", f.fx_at, f.view[0][1], f.view[1][1], f.view[2][1],
                     -(f.view[0][0] * f.view[0][3] + f.view[1][0] * f.view[1][3] + f.view[2][0] * f.view[2][3]), -(f.view[0][1] * f.view[0][3] + f.view[1][1] * f.view[1][3] + f.view[2][1] * f.view[2][3]),
                     -(f.view[0][2] * f.view[0][3] + f.view[1][2] * f.view[1][3] + f.view[2][2] * f.view[2][3]), light[0], light[1], light[2], f.leaves[0], f.leaves[1], f.prevs.size() / 12);
@@ -1016,7 +1023,6 @@ static void log_frame(const Frame& f) {
 }
 
 static float g_job_aim[2];
-static std::unordered_map<u32, u32> g_xfb_frame;  // which frame was last copied to an address
 // Comparing a finished frame with the one before it and sorting its triangles for the ray tracing can take 20 ms. The game waits for
 // its drawing to be done, so this happens on a thread of its own; otherwise the game falls below 30 fps.
 static std::mutex g_seal_lock;
@@ -1044,6 +1050,8 @@ static void seal() {
     static bool started;
     if (!started) std::thread(seal_thread).detach();
     started = true;
+    static u32 cap_at = getenv("DC_CAP") ? atoi(getenv("DC_CAP")) : 0;
+    if (cap_at && now_seconds() >= cap_at) { g_cap = 1; cap_at = 0; }
     flush();
     cur->id = g_frame;
     memcpy(cur->aim, g_job_aim, sizeof cur->aim);
@@ -1055,18 +1063,6 @@ static void seal() {
     }
     g_seal_new.notify_one();
     new_frame();
-}
-
-static void present(u32 addr) {
-    static u32 fields, shown = ~0u;
-    fields++;
-    static u32 cap_at = getenv("DC_CAP") ? atoi(getenv("DC_CAP")) : 0;
-    if (cap_at && now_seconds() >= cap_at) { g_cap = 1; cap_at = 0; }
-    auto it = g_xfb_frame.find(addr);
-    if (it == g_xfb_frame.end()) it = g_xfb_frame.find(addr - 1280);  // second field starts one line further
-    if (it == g_xfb_frame.end() || it->second == shown) return;
-    shown = it->second;
-    render_show(shown, real_seconds());
 }
 
 // ---------------------------------------------------------------- command stream
@@ -1094,7 +1090,7 @@ static void load_bp(u32 v) {
     case 0x48: pe_token(d & 0xFFFF, true); return;
     case 0x52:
         efb_copy(d);
-        if (d >> 14 & 1) { g_xfb_frame[(bp[0x4B] & 0xFFFFFF) << 5] = g_frame; seal(); g_frame++; }
+        if (d >> 14 & 1) { seal(); g_frame++; }
         return;
     case 0x65: {
         u32 src = (bp[0x64] & 0xFFFFFF) << 5, dst = (d & 0x3FF) << 9, n = (d >> 10 & 0x7FF) * 32;
@@ -1177,7 +1173,7 @@ void gx_dump() {
 }
 // The GPU runs on its own thread, as the real one runs beside the CPU. The CPU thread hands over
 // copies of the FIFO contents; draw-done and token events travel back through pe_finish/pe_token.
-struct Job { std::vector<u8> bytes; bool present; u32 xfb; float aim[2]; };
+struct Job { std::vector<u8> bytes; float aim[2]; };
 static std::mutex g_job_lock;
 static std::condition_variable g_job_new, g_job_taken;
 static std::deque<Job> g_jobs;
@@ -1196,13 +1192,10 @@ static void gpu_thread() {
         g_job_bytes -= (u32)j.bytes.size();
         lk.unlock();
         g_job_taken.notify_one();
-        if (j.present) present(j.xfb);
-        else {
-            memcpy(g_job_aim, j.aim, sizeof g_job_aim);
-            pending.insert(pending.end(), j.bytes.begin(), j.bytes.end());
-            u32 used = run(pending.data(), (u32)pending.size(), false);
-            pending.erase(pending.begin(), pending.begin() + used);
-        }
+        memcpy(g_job_aim, j.aim, sizeof g_job_aim);
+        pending.insert(pending.end(), j.bytes.begin(), j.bytes.end());
+        u32 used = run(pending.data(), (u32)pending.size(), false);
+        pending.erase(pending.begin(), pending.begin() + used);
         lk.lock();
     }
 }
@@ -1216,16 +1209,10 @@ static void submit(std::unique_lock<std::mutex>& lk) {
 void gx_burst(const u8* data, u32 len) {
     std::unique_lock<std::mutex> lk(g_job_lock);
     g_job_taken.wait(lk, [] { return g_job_bytes < 4 << 20; });  // the CPU may not run away from the GPU
-    if (g_jobs.empty() || g_jobs.back().present) g_jobs.push_back(Job{});
+    if (g_jobs.empty()) g_jobs.push_back(Job{});
     g_jobs.back().bytes.insert(g_jobs.back().bytes.end(), data, data + len);
     g_job_bytes += len;
     memcpy(g_jobs.back().aim, g_aim, sizeof g_aim);
-    submit(lk);
-}
-void gx_present(u32 xfb) {
-    std::unique_lock<std::mutex> lk(g_job_lock);
-    if (g_jobs.size() > 8) return;  // the GPU is behind: skip this field
-    g_jobs.push_back(Job{{}, true, xfb, {}});
     submit(lk);
 }
 bool gx_idle() {
