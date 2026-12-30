@@ -16,13 +16,21 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 |---|---|
 | **Interactive launcher** | Installation from your own dump, settings with live previews, patches and save backups |
 | **Widescreen and ultrawide** | 16:9, 16:10, 21:9, 32:9, 4:3 and 9:16, without stretching |
-| **Ray tracing** | Shadows and reflections, each with its own strength. Needs a strong graphics card, see [System requirements](#system-requirements) |
+| **Ray tracing** (experimental) | Shadows and reflections, each with its own strength. Needs a strong graphics card, see [System requirements](#system-requirements) |
 | **HD textures** | Automatic enlargement up to 4×, and support for your own texture packs |
 | **High frame rate** | 60 to 360 fps or unlimited, at the original game speed |
 | **High resolution** | 1× (480p) to 6× (2880p) |
 | **Mouse and keyboard** | Mouse aiming, 20 configurable keys, seven crosshairs |
 
-**Coming later: Texture HD+.** An improved texture option is planned and will be available at a later date. It is not part of the current version.
+### In development
+
+These are **not part of the current version yet**:
+
+| Feature | Plan |
+|---|---|
+| **Upscaling** | NVIDIA DLSS, AMD FSR and Intel XeSS |
+| **Frame generation** | DLSS Frame Generation, FSR Frame Generation and Intel XeSS Frame Generation (XeFG) |
+| **Texture HD+** | An improved texture option, available at a later date |
 
 ### Interactive launcher
 
@@ -45,13 +53,16 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 
 ### Ray tracing and lighting
 
+> [!WARNING]
+> **Ray tracing is experimental and still has many bugs.** Reflections can flicker, and some areas can become too dark. If something looks wrong, turn off ray traced reflections first, then ray traced shadows.
+
 - **Ray traced shadows** of characters, which replace the coarse original shadows.
 - **Ray traced reflections** on dark and wet floors. This is the most demanding effect.
 - **Ambient occlusion** and **volumetric light**.
 - **Surface relief and gloss** for skin, cloth, wood and stone.
 
 > [!NOTE]
-> Ray tracing needs a capable computer. It runs in normal Direct3D 11 shaders, so a card without ray tracing hardware can use it too, but that hardware does not make it faster. All of these effects are off by default.
+> Ray tracing also needs a capable computer. It runs in normal Direct3D 11 shaders, so a card without ray tracing hardware can use it too, but that hardware does not make it faster. All of these effects are off by default.
 
 ### Textures
 
@@ -74,6 +85,8 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 | Two players | Not supported: only one Wii Remote is emulated |
 | Sound | Works; quality not compared with the console |
 | HDR | Written, but not tested on an HDR monitor |
+| Ray tracing | Experimental; flickering reflections and dark areas are known bugs |
+| DLSS, FSR, XeSS and frame generation | In development, not available yet |
 | Texture HD+ | Planned for a later date |
 | European and Japanese versions | Not supported |
 
