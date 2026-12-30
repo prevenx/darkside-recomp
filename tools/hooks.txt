@@ -1,0 +1,9 @@
+# guest function -> native replacement: void name(Ctx* c), arguments in r3.., result in r3
+802DB4AC hook_report
+80411E60 hook_kpad_read
+803FF2A4 hook_wpad_probe
+8005A6E0 hook_aim_clamp
+# Bluetooth stack: report it as running, with nothing connected. Input comes from hook_kpad_read.
+8040BCA4 return 1
+803FDFA0 return 3
+803CCC88 return 1

@@ -1,0 +1,28 @@
+# Build results. build/ contains translated game code: never publish it.
+/build/
+/toolchain/
+/launcher.rc
+*.exe
+*.dll
+*.o
+*.map
+__pycache__/
+
+# Game data, keys and personal files, in case they end up here
+*.rvz
+*.iso
+*.wbfs
+*.wbf[0-9]
+*.dol
+*.rel
+*.bin
+/game/
+/textures/
+/backups/
+/shader_cache/
+background.jpg
+settings.ini
+*.log
+
+# Private notes; the public version is docs/DEVELOPMENT.md
+/CATATAN.md
