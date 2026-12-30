@@ -75,6 +75,8 @@ Matching the objects of two frames and sorting triangles for ray tracing can tak
 
 The original textures belong to Capcom. Do not publish them.
 
+**Texture HD+**, an improved texture option, is planned and will be available at a later date.
+
 ## Patches
 
 Put `NAME.ini` into the `patches` folder beside the launcher. It then appears on the **Patches** page.

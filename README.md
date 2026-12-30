@@ -10,15 +10,59 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 > [!IMPORTANT]
 > **No game files are included.** You need your own disc dump of the American version (`SBDE08`, revision 0). The translated game code and the finished `darkside.exe` contain parts of the game, so do not share them either.
 
-## What it does
+## Features
 
-- **Smooth picture:** the game logic keeps its original speed (60 steps per second in menus, 30 in stages). Pictures in between are calculated, up to the FPS limit you choose.
-- **Resolution** from 1× (480p) to 6× (2880p), anisotropic filtering, FXAA and sharpening.
-- **Screen shapes:** 16:9, 16:10, 4:3, 21:9, 32:9 and 9:16, without stretching. The HUD can move to the screen edges.
-- **Optional lighting:** ambient occlusion, ray traced shadows and reflections, volumetric light, surface relief and gloss.
-- **Textures:** built-in enlargement up to 4×, and support for your own texture packs.
-- **Mouse aiming**, configurable keys, and seven crosshairs.
-- **Launcher** with installation from your dump, settings, data patches, save backups and a safe mode.
+| Feature | Available now |
+|---|---|
+| **Interactive launcher** | Installation from your own dump, settings with live previews, patches and save backups |
+| **Widescreen and ultrawide** | 16:9, 16:10, 21:9, 32:9, 4:3 and 9:16, without stretching |
+| **Ray tracing** | Shadows and reflections, each with its own strength. Needs a strong graphics card, see [System requirements](#system-requirements) |
+| **HD textures** | Automatic enlargement up to 4×, and support for your own texture packs |
+| **High frame rate** | 60 to 360 fps or unlimited, at the original game speed |
+| **High resolution** | 1× (480p) to 6× (2880p) |
+| **Mouse and keyboard** | Mouse aiming, 20 configurable keys, seven crosshairs |
+
+**Coming later: Texture HD+.** An improved texture option is planned and will be available at a later date. It is not part of the current version.
+
+### Interactive launcher
+
+<p align="center">
+  <img src="docs/launcher-graphics.png" width="49%" alt="Graphics page with the Low, Medium, High and Ultra presets">
+  <img src="docs/launcher-crosshair.png" width="49%" alt="Crosshair page with seven styles and a preview">
+</p>
+
+- Choose your dump or drop it onto the window; the launcher extracts, translates, compiles and tests the game.
+- Four graphics presets (Low, Medium, High, Ultra), and every option can be changed on its own.
+- Previews show the screen shape, the colors and the crosshair before you start the game.
+- Works with mouse or keyboard, in a window or in full screen.
+- Save backups, data patches, a safe mode and a report for bug reports.
+
+### Widescreen and ultrawide
+
+- Wider screens show more of the scene at the sides, and taller screens show more above and below. Nothing is stretched.
+- **Match window** fits any monitor.
+- The HUD can stay in the middle or move to the edges of the screen.
+
+### Ray tracing and lighting
+
+- **Ray traced shadows** of characters, which replace the coarse original shadows.
+- **Ray traced reflections** on dark and wet floors. This is the most demanding effect.
+- **Ambient occlusion** and **volumetric light**.
+- **Surface relief and gloss** for skin, cloth, wood and stone.
+
+> [!NOTE]
+> Ray tracing needs a capable computer. It runs in normal Direct3D 11 shaders, so a card without ray tracing hardware can use it too, but that hardware does not make it faster. All of these effects are off by default.
+
+### Textures
+
+- **HD textures** enlarges the original textures up to 4× while you play and keeps their edges sharp.
+- **Texture packs:** save the original textures, edit them, and put them back as PNG files. See [Texture packs](docs/DEVELOPMENT.md#texture-packs).
+
+### Picture
+
+- Pictures between two game steps are calculated, so the game looks smooth but keeps the speed of the Wii (60 steps per second in menus, 30 in stages).
+- Anisotropic and trilinear filtering, FXAA, sharpening, and a retro mode with sharp pixels.
+- Brightness, contrast, gamma, saturation and HDR output.
 
 ## Status
 
@@ -30,12 +74,26 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 | Two players | Not supported: only one Wii Remote is emulated |
 | Sound | Works; quality not compared with the console |
 | HDR | Written, but not tested on an HDR monitor |
+| Texture HD+ | Planned for a later date |
 | European and Japanese versions | Not supported |
 
-## Requirements
+## System requirements
+
+| | Minimum | Recommended | Ray tracing, minimum | Ray tracing, recommended |
+|---|---|---|---|---|
+| **Processor** | Core i5-4570 or Ryzen 3 1200 | Core i5-8400 or Ryzen 5 2600 | Core i5-10400 or Ryzen 5 3600 | Core i5-12400 or Ryzen 5 5600 |
+| **Graphics card** | GTX 750 Ti or RX 460 | GTX 1060 6 GB or RX 580 | RTX 2060 or RX 5600 XT | RTX 3060 Ti or RX 6700 XT |
+| **Video memory** | 2 GB | 6 GB | 6 GB | 8 GB |
+| **Memory** | 8 GB | 16 GB | 16 GB | 16 GB |
+| **Preset** | Low | Medium | High (ray traced shadows) | Ultra (shadows and reflections) |
+| **Screen** | 1280×720 | 1920×1080 | 1920×1080 | 2560×1440 |
+
+**These are estimates.** Only one computer has been measured: a Ryzen 5 5600 with an RX 6700 XT and 16 GB of memory. With all ray tracing effects on, 4× resolution and a 2560×1440 window, it reached about 125 to 170 fps in the tested stage (Windows 11, with DXVK). If your computer is slower, turn off ray traced reflections first, then lower the render resolution.
+
+Every computer also needs:
 
 - Windows 10 or 11 (64-bit; tested on Windows 11), or Linux with Wine (tested with 11.23)
-- A processor with AVX2 and FMA, and a graphics card with Direct3D 11
+- A processor with AVX2 and FMA, and a graphics card with Direct3D 11 (feature level 11_0)
 - About 6 GB of free disk space for the installation
 - Your own dump as RVZ (Zstandard), ISO or WBFS. ISO and WBFS files are encrypted and also need a file with the common key from your own Wii. RVZ needs no key. No key is included here.
 
