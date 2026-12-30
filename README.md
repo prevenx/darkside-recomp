@@ -82,7 +82,7 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 | | Minimum | Recommended | Ray tracing, minimum | Ray tracing, recommended |
 |---|---|---|---|---|
 | **Processor** | Core i5-4570 or Ryzen 3 1200 | Core i5-8400 or Ryzen 5 2600 | Core i5-10400 or Ryzen 5 3600 | Core i5-12400 or Ryzen 5 5600 |
-| **Graphics card** | GTX 750 Ti or RX 460 | GTX 1060 6 GB or RX 580 | RTX 2060 or RX 5600 XT | RTX 3060 Ti or RX 6700 XT |
+| **Graphics card** | GTX 750 Ti or RX 460 | GTX 1060 6 GB or RX 580 | RTX 2060 or RX 6600 | RTX 3060 Ti or RX 6700 XT |
 | **Video memory** | 2 GB | 6 GB | 6 GB | 8 GB |
 | **Memory** | 8 GB | 16 GB | 16 GB | 16 GB |
 | **Preset** | Low | Medium | High (ray traced shadows) | Ultra (shadows and reflections) |
