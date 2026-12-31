@@ -39,7 +39,7 @@ Ray tracing is **experimental**, off by default and needs a strong graphics card
 | **Screen shapes** | 16:9, 16:10, 21:9, 32:9, 4:3 and 9:16, without stretching |
 | **Mouse and keyboard** | 20 keys of your choice, and the prompts in the game show them |
 | **Ray tracing** (experimental) | Shadows and reflections |
-| **Upscaling and frame generation** (experimental) | FSR, XeSS and DLSS. DLSS has never been run. DirectX 12 only, and you add the libraries yourself: [how to](docs/GUIDE.md#upscaling-and-frame-generation) |
+| **Upscaling and frame generation** (experimental) | FSR, XeSS and DLSS. DLSS has never been run. DirectX 12 only. The launcher downloads the libraries from their makers if you want them: [how to](docs/GUIDE.md#upscaling-and-frame-generation) |
 | **Graphics interface** | DirectX 11, DirectX 12 or Vulkan |
 
 **Texture HD+**, an improved texture option, is planned for a later date.
@@ -100,7 +100,9 @@ There is no download yet. You build the launcher, and the launcher builds the ga
    powershell -ExecutionPolicy Bypass -File build.ps1
    ```
 
-4. Open `Game\Launcher.exe`, go to **Install game**, choose your dump and press **Install & build**. This takes a few minutes.
+4. Open `Game\Launcher.exe` and follow the guide.
+
+<p align="center"><img src="docs/launcher-guide.png" width="70%" alt="First page of the installation guide, with its five steps on the left"></p>
 
 ## If something goes wrong
 

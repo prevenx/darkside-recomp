@@ -13,6 +13,7 @@ Everything that did not fit on the [front page](../README.md): settings, control
 
 ### Launcher
 
+- At the first start a guide leads you through the installation in five steps.
 - Choose your dump or drop it onto the window; the launcher extracts, translates, compiles and tests the game.
 - Four graphics presets (Low, Medium, High, Ultra), and every option can be changed on its own, from lists with plain names.
 - Previews show the screen shape, the colors and the crosshair before you start the game.
@@ -117,7 +118,11 @@ The game is drawn with DirectX 11 calls. **DirectX 12** passes them through D3D1
 
 **Upscaling** draws the scene at a lower resolution and calculates the full picture from it and the pictures before. **Frame generation** puts a calculated picture between two drawn ones: movement looks smoother, but the aim does not react faster. Both need **DirectX 12** and Windows. Generated pictures switch HDR off.
 
-The libraries belong to AMD, Intel and NVIDIA, are under their own licences and are **not part of this project**. The game runs without them; the options then stay off. To use one, download it from its maker, read its licence, and put these files into a folder `upscalers` next to `Launcher.exe`:
+The libraries belong to AMD, Intel and NVIDIA, are under their own licences and are **not part of this project**. The game runs without them; the options then stay off.
+
+**With the launcher:** choose them in the guide or on the page **Install game**, accept the licence and let the launcher download them (AMD 87 MB, Intel 77 MB, NVIDIA 276 MB). They come straight from the addresses below, in exactly the versions named there, and are only used if their checksum is right.
+
+**By hand:** download a library from its maker, read its licence, and put these files into a folder `upscalers` next to `Launcher.exe`:
 
 | | From | Files |
 |---|---|---|

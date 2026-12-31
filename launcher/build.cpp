@@ -2,6 +2,7 @@
 #include "launcher.h"
 #include "build.h"
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <winhttp.h>
 
@@ -134,6 +135,49 @@ std::wstring find_tools(const std::wstring& dir) {  // path of the C++ compiler,
     }
     return L"";
 }
+// Gets a file over HTTPS. The bar shows `before` + this file out of `total` bytes.
+static void download(Work& w, const wchar_t* host, const std::wstring& path, u64 size, const std::wstring& to, u64 before, u64 total) {
+    struct Net { HINTERNET h; ~Net() { if (h) WinHttpCloseHandle(h); } operator HINTERNET() const { return h; } };
+    Net s = {WinHttpOpen(L"launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, 0, 0, 0)}, c = {WinHttpConnect(s, host, INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    FILE* f = _wfopen(to.c_str(), L"wb");
+    if (!f) throw Fail("cannot write " + narrow(to));
+    auto stop = [&](const std::string& why) { fclose(f); DeleteFileW(to.c_str()); if (w.cancel) throw Cancelled(); throw Fail(why); };
+    Bytes b(1 << 16);
+    u64 done = 0;
+    // Now and then the server gives a connection a trickle only. A new one, going on from the same place, is usually fast.
+    for (int again = 0; done < size; again++) {
+        Net q = {WinHttpOpenRequest(c, L"GET", path.c_str(), 0, 0, 0, WINHTTP_FLAG_SECURE)};
+        std::wstring range = L"Range: bytes=" + std::to_wstring(done) + L"-";
+        DWORD status = 0, len = sizeof status, n = 0;
+        bool ok = WinHttpSendRequest(q, range.c_str(), (DWORD)-1, 0, 0, 0, 0) && WinHttpReceiveResponse(q, 0) && WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &len, 0);
+        if (!ok || (status != 206 && (status != 200 || done))) {
+            if (w.cancel || again > 20 || (ok && status < 500)) stop("the download failed (code " + std::to_string(status ? status : GetLastError()) + "). Check the internet connection.");
+            Sleep(1000);
+            continue;
+        }
+        DWORD since = GetTickCount();
+        for (u64 from = done; done < size;) {
+            if (w.cancel) stop("");
+            if (!WinHttpReadData(q, b.data(), (DWORD)b.size(), &n) || !n) { if (again > 20) stop("the download was interrupted"); Sleep(500); break; }
+            if (fwrite(b.data(), 1, n, f) != n) stop("cannot write " + narrow(to) + ". Is the disk full?");
+            w.part = (float)(before + (done += n)) / total;
+            DWORD t = GetTickCount() - since;
+            if (t > 3000) { if ((done - from) / t < 300 && again < 12) break; since += t; from = done; }  // less than 300 KB a second
+        }
+    }
+    if (fclose(f)) { DeleteFileW(to.c_str()); throw Fail("cannot write " + narrow(to) + ". Is the disk full?"); }
+}
+static void check_file(const std::wstring& p, const char* hash) {
+    Bytes b = read_file(p);
+    if (sha256(b.data(), b.size()) != hash) throw Fail("the downloaded file does not match its checksum, so it was not used");
+}
+static int untar(const std::wstring& file, const std::wstring& to, const std::vector<std::wstring>& only, std::string& out, Work& w) {
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    Args a = {std::wstring(sys) + L"\\tar.exe", L"-xf", file, L"-C", to};
+    a.insert(a.end(), only.begin(), only.end());
+    return run(a, out, w);
+}
 void fetch_tools(const std::wstring& dir, Work& w, const std::wstring& from) {
     const Archive& a = on_wine() ? TAR : ZIP;
     std::wstring base = dir + L"\\toolchain", part = base + L"\\" + a.file;
@@ -141,48 +185,69 @@ void fetch_tools(const std::wstring& dir, Work& w, const std::wstring& from) {
     if (!from.empty()) part = from;  // a copy that is already here
     else {
         w.step("Downloading build tools");
-        struct Net { HINTERNET h; ~Net() { if (h) WinHttpCloseHandle(h); } operator HINTERNET() const { return h; } };
-        Net s = {WinHttpOpen(L"launcher", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, 0, 0, 0)}, c = {WinHttpConnect(s, FROM, INTERNET_DEFAULT_HTTPS_PORT, 0)};
-        FILE* f = _wfopen(part.c_str(), L"wb");
-        if (!f) throw Fail("cannot write " + narrow(part));
-        auto stop = [&](const std::string& why) { fclose(f); DeleteFileW(part.c_str()); if (w.cancel) throw Cancelled(); throw Fail(why); };
-        Bytes b(1 << 16);
-        u64 done = 0;
-        // Now and then the server gives a connection a trickle only. A new one, going on from the same place, is usually fast.
-        for (int again = 0; done < a.size; again++) {
-            Net q = {WinHttpOpenRequest(c, L"GET", where_from().c_str(), 0, 0, 0, WINHTTP_FLAG_SECURE)};
-            std::wstring range = L"Range: bytes=" + std::to_wstring(done) + L"-";
-            DWORD status = 0, len = sizeof status, n = 0;
-            bool ok = WinHttpSendRequest(q, range.c_str(), (DWORD)-1, 0, 0, 0, 0) && WinHttpReceiveResponse(q, 0) && WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &len, 0);
-            if (!ok || (status != 206 && (status != 200 || done))) {
-                if (w.cancel || again > 20 || (ok && status < 500)) stop("the download failed (code " + std::to_string(status ? status : GetLastError()) + "). Check the internet connection.");
-                Sleep(1000);
-                continue;
-            }
-            DWORD since = GetTickCount();
-            for (u64 from = done; done < a.size;) {
-                if (w.cancel) stop("");
-                if (!WinHttpReadData(q, b.data(), (DWORD)b.size(), &n) || !n) { if (again > 20) stop("the download was interrupted"); Sleep(500); break; }
-                if (fwrite(b.data(), 1, n, f) != n) stop("cannot write " + narrow(part) + ". Is the disk full?");
-                w.part = (float)(done += n) / a.size;
-                DWORD t = GetTickCount() - since;
-                if (t > 3000) { if ((done - from) / t < 300 && again < 12) break; since += t; from = done; }  // less than 300 KB a second
-            }
-        }
-        fclose(f);
+        download(w, FROM, where_from(), a.size, part, 0, a.size);
     }
     w.step("Checking and unpacking build tools");
-    { Bytes b = read_file(part); if (sha256(b.data(), b.size()) != a.hash) { if (from.empty()) DeleteFileW(part.c_str()); throw Fail("the downloaded file does not match its official checksum, so it was not used"); } }
+    try { check_file(part, a.hash); } catch (Fail&) { if (from.empty()) DeleteFileW(part.c_str()); throw; }
     std::string out;
-    int code;
-    if (on_wine()) code = run({L"/usr/bin/env", L"tar", L"-xf", wide(host_path(part)), L"-C", wide(host_path(base))}, out, w);
-    else {
-        wchar_t sys[MAX_PATH];
-        GetSystemDirectoryW(sys, MAX_PATH);
-        code = run({std::wstring(sys) + L"\\tar.exe", L"-xf", part, L"-C", base}, out, w);
-    }
+    int code = on_wine() ? run({L"/usr/bin/env", L"tar", L"-xf", wide(host_path(part)), L"-C", wide(host_path(base))}, out, w) : untar(part, base, {}, out, w);
     if (from.empty()) DeleteFileW(part.c_str());
     if (code || find_tools(dir).empty()) throw Fail("the build tools cannot be unpacked: " + out);
+}
+
+// ---- upscaler libraries ----
+// They belong to their makers, so they are neither here nor in the repository: the player gets them from there and accepts the licence.
+// Each version is the one the game was written for. The checksums of the archives are the official ones.
+#define AMD L"/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/"
+const std::vector<Library> LIBRARIES = {
+    {"fsr", "AMD FSR 2.4.0", "AMD", "Upscaling (FSR 4 and FSR 3) and generated pictures. Works on most graphics cards.", "github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
+     L"https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md", L"raw.githubusercontent.com",
+     {{AMD L"signedbin/amd_fidelityfx_loader_dx12.dll", 39184, "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb", {{L"", L"amd_fidelityfx_loader_dx12.dll"}}},
+      {AMD L"signedbin/amd_fidelityfx_upscaler_dx12.dll", 57664272, "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace", {{L"", L"amd_fidelityfx_upscaler_dx12.dll"}}},
+      {AMD L"signedbin/amd_fidelityfx_framegeneration_dx12.dll", 29679376, "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6", {{L"", L"amd_fidelityfx_framegeneration_dx12.dll"}}},
+      {AMD L"docs/license.md", 65770, "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb", {{L"", L"licenses\\AMD FidelityFX.md"}}}}},
+    {"xess", "Intel XeSS 3.0.2", "Intel", "Upscaling and generated pictures (XeSS-FG, with XeLL). Works on most graphics cards.", "github.com/intel/xess",
+     L"https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt", L"github.com",
+     {{L"/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip", 76839749, "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990",
+       {{L"bin/libxess.dll", L"libxess.dll"}, {L"bin/libxess_fg.dll", L"libxess_fg.dll"}, {L"bin/libxell.dll", L"libxell.dll"}, {L"LICENSE.txt", L"licenses\\Intel XeSS.txt"}, {L"third-party-programs.txt", L"licenses\\Intel XeSS third party.txt"}}}}},
+    {"dlss", "NVIDIA DLSS (Streamline 2.14.16)", "NVIDIA", "Upscaling for GeForce RTX cards, generated pictures for RTX 40 and newer. Not tested with this game yet.", "github.com/NVIDIA-RTX/Streamline",
+     L"https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/external/ngx-sdk/license.txt", L"github.com",
+     {{L"/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip", 276016170, "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b",
+       {{L"bin/x64/sl.interposer.dll", L"sl.interposer.dll"}, {L"bin/x64/sl.common.dll", L"sl.common.dll"}, {L"bin/x64/sl.dlss.dll", L"sl.dlss.dll"}, {L"bin/x64/sl.dlss_g.dll", L"sl.dlss_g.dll"},
+        {L"bin/x64/sl.reflex.dll", L"sl.reflex.dll"}, {L"bin/x64/sl.pcl.dll", L"sl.pcl.dll"}, {L"bin/x64/nvngx_dlss.dll", L"nvngx_dlss.dll"}, {L"bin/x64/nvngx_dlssg.dll", L"nvngx_dlssg.dll"},
+        {L"bin/x64/nvngx_dlss.license.txt", L"licenses\\NVIDIA DLSS.txt"}, {L"bin/x64/reflex.license.txt", L"licenses\\NVIDIA Reflex.txt"}, {L"license.txt", L"licenses\\NVIDIA Streamline.txt"},
+        {L"3rd-party-licenses.md", L"licenses\\NVIDIA Streamline third party.md"}}}}}};
+#undef AMD
+int library_mb(const Library& l) { u64 n = 0; for (auto& d : l.files) n += d.size; return (int)((n + 500000) / 1000000); }
+bool have_library(const std::wstring& dir, const Library& l) {
+    for (auto& d : l.files) for (auto& p : d.parts) if (!wcschr(p.to, L'\\') && !exists(dir + L"\\upscalers\\" + p.to)) return false;  // the licences may be missing
+    return true;
+}
+void fetch_library(const std::wstring& dir, const Library& l, Work& w) {
+    std::wstring base = dir + L"\\upscalers\\", tmp = base + L"unpacking.tmp";
+    struct Tidy { std::wstring at; ~Tidy() { std::error_code e; std::filesystem::remove_all(at, e); } } tidy = {tmp};
+    make_dirs(base + L"licenses");
+    make_dirs(tmp);
+    w.step("Downloading " + std::string(l.name));
+    u64 total = 0, before = 0;
+    for (auto& d : l.files) total += d.size;
+    auto file = [&](size_t i) { return tmp + L"\\" + std::to_wstring(i); };
+    for (size_t i = 0; i < l.files.size(); before += l.files[i++].size) download(w, l.host, l.files[i].path, l.files[i].size, file(i), before, total);
+    w.step("Checking and unpacking " + std::string(l.name));
+    for (size_t i = 0; i < l.files.size(); i++) check_file(file(i), l.files[i].hash);  // everything first, so that no half of a library is put in place
+    std::vector<std::pair<std::wstring, std::wstring>> moves;
+    for (size_t i = 0; i < l.files.size(); i++) {
+        std::vector<std::wstring> only;
+        for (auto& p : l.files[i].parts) {
+            std::wstring from = p.in[0] ? tmp + L"\\" + p.in : file(i);
+            for (wchar_t& c : from) if (c == L'/') c = L'\\';
+            moves.push_back({from, base + p.to});
+            if (p.in[0]) only.push_back(p.in);
+        }
+        std::string out;
+        if (!only.empty() && untar(file(i), tmp, only, out, w)) throw Fail("the files cannot be unpacked: " + out);
+    }
+    for (auto& m : moves) if (!MoveFileExW(m.first.c_str(), m.second.c_str(), MOVEFILE_REPLACE_EXISTING)) throw Fail("cannot write " + narrow(m.second) + "; close the game and try again");
 }
 
 // ---- the build ----

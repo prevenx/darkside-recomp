@@ -34,7 +34,7 @@ DarksideRecomp/
 |---|---|
 | `launcher/ui.cpp` | Pages and settings |
 | `launcher/draw.cpp` | Drawing with Direct2D |
-| `launcher/build.cpp` | Installation and compiler download |
+| `launcher/build.cpp` | Installation, download of the compiler and of the upscaler libraries |
 | `launcher/disc.cpp` | ISO, WBFS and RVZ, including Zstandard and AES decoding |
 | `launcher/recomp.cpp` | PowerPC to C++ translator |
 | `launcher/art.py` | Draws the files in `launcher/assets/` (needs NumPy, Pillow and Liberation Serif) |
@@ -76,6 +76,8 @@ Matching the objects of two frames and sorting triangles for ray tracing can tak
 ## Upscaling and frame generation
 
 `runtime/upscale.cpp` loads the libraries from `upscalers\` when the game starts. It declares the few structures it needs itself, so no SDK is needed to build. A missing or unsupported library is written to the log and the game runs on without it.
+
+The launcher downloads them from their makers (`LIBRARIES` in `launcher/build.cpp`): address, size and SHA-256 of each file, and which parts are needed. To move to a new version, change all of these together and test the game with it. Never add the files themselves to this repository.
 
 - Only in DirectX 12 mode: the D3D11 pictures are lent to D3D12 through D3D11On12.
 - `draw_motion()` in `render.cpp` writes the motion of every point, `enlarge()` calls the upscaler after the last drawing of the scene. The lighting comes before that; the HUD and effects over the whole screen come afterwards, in full size. The projection is shifted by less than a pixel each picture (Halton 2, 3).
@@ -120,7 +122,8 @@ Only data can be changed this way. A change to game code belongs in `tools/hooks
 | `--install [DUMP] [--key FILE]` | Installation without a window; without a dump it only builds again |
 | `--translate MAIN.DOL FOLDER` | Writes only the translated C++ |
 | `--extract DUMP FOLDER KEYFILE` | Extracts only the data |
-| `--shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]` | Saves a picture of a launcher page; page -1 is the menu |
+| `--library fsr` (or `xess`, `dlss`) | Downloads that library without a window; the licence of its maker applies |
+| `--shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]` | Saves a picture of a launcher page; page -1 is the menu, 9 to 13 the steps of the guide. `-3 WIDTH HEIGHT SECONDS` is the splash screen |
 
 ## Environment variables for debugging
 

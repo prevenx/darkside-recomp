@@ -341,7 +341,8 @@ static void list_patches() {
 // ---------------------------------------------------------------- installing
 static std::unique_ptr<Work> g_work;  // while something runs, and afterwards for its log
 static std::atomic<int> g_state{0};   // 0 idle, 1 running, 2 done, 3 failed, 4 cancelled
-static S g_error, g_dump_info, g_dump_error;
+static S g_error, g_done, g_dump_info, g_dump_error;
+static S g_lib_error;  // which upscaler libraries failed; written by the job, read after it
 static std::wstring g_dump, g_key, g_tools;
 static int g_all_steps = STEPS_FULL;
 static bool g_need_key, g_key_ok, g_dump_ok;
@@ -373,8 +374,10 @@ static void find_dump() {  // a dump lying next to the launcher or one folder up
             look_at_dump();
         }
 }
-static void start(int steps, const std::function<void(Work&)>& job) {
+static void start(int steps, const S& done, const std::function<void(Work&)>& job) {
     if (g_state == 1) return;
+    g_done = done;
+    g_lib_error.clear();
     g_work = std::make_unique<Work>();
     g_all_steps = steps;
     g_error.clear();
@@ -389,6 +392,18 @@ static void start(int steps, const std::function<void(Work&)>& job) {
         g_state = end;
         PostMessageW(g_wnd, WM_APP, 0, 0);
     }).detach();
+}
+// The upscaler libraries the player has asked for. Asking for one means accepting its maker's licence.
+static bool g_want[3];
+static int wanted() { int n = 0; for (bool b : g_want) n += b; return n; }
+static void fetch_wanted(Work& w) {  // they are extras: one that fails does not stop the rest
+    g_lib_error.clear();
+    for (size_t i = 0; i < LIBRARIES.size(); i++) if (g_want[i]) {
+        auto failed = [&](const S& why) { g_lib_error += (g_lib_error.empty() ? "" : "\n") + S(LIBRARIES[i].name) + ": " + why; w.say(why); };
+        try { fetch_library(g_dir, LIBRARIES[i], w); g_want[i] = false; }
+        catch (Fail& f) { failed(f.what); }
+        catch (std::exception& e) { failed(e.what()); }
+    }
 }
 static std::wstring pick_file(const wchar_t* title, const wchar_t* filter) {
     wchar_t b[4096] = {};
@@ -447,7 +462,9 @@ static bool dxvk(bool want) {
     return false;
 }
 static const char* NO_DXVK = "Vulkan needs DXVK: put its 64-bit d3d11.dll and dxgi.dll next to Launcher.exe, or choose DirectX 11 or 12.";
+enum { GUIDE = 9 };  // number of the guide's first page, after those of the menu
 static void open_page(int p);
+static float g_scroll, g_scroll_goal;
 static void play(bool safe) {
     if (g_game || g_state == 1) return;
     if (!installed()) { open_page(7); return; }
@@ -535,7 +552,13 @@ static void page_upscaling() {
     if (!up && !gen) return;
     if (val("api") != 1) { note("Has no effect now: it needs \"Play with DirectX 12\" on the page Display & HUD.", INK); return; }
     const char* file[] = {0, "amd_fidelityfx_loader_dx12.dll", "libxess.dll", "sl.interposer.dll", "amd_fidelityfx_loader_dx12.dll", "libxess_fg.dll"};
-    for (int k : {up, gen == 2 ? 5 : gen}) if (k && !exists(g_dir + L"\\upscalers\\" + wide(file[k]))) { note("Missing: upscalers\\" + S(file[k]) + ". See README.md for where to get it.", INK); break; }
+    for (int k : {up, gen == 2 ? 5 : gen}) if (k && !exists(g_dir + L"\\upscalers\\" + wide(file[k]))) {
+        note("Missing: upscalers\\" + S(file[k]) + ". The game runs without it, but this option then has no effect.", INK);
+        float x = cur.x;
+        if (row_button("Get the libraries…", x, STRONG, true, "Opens the page Install game, where they can be downloaded from their makers.")) { open_page(7); g_scroll_goal = 1e6f; return; }
+        cur.y += 46;
+        break;
+    }
     if (up) {
         int h = val("fullscreen") ? GetSystemMetrics(SM_CYSCREEN) : val("height"), s = val("scale"), out = std::min({6, s * 3, (int)ceilf(h / 456.0f - 0.25f)});  // as large_size() in runtime/render.cpp
         note(out <= s ? "The scene is drawn at " + std::to_string(s) + "×, already enough for your window, so only edges and flicker get better. Lower the render resolution for more speed."
@@ -831,14 +854,15 @@ static void page_saves() {
     }
     cur.y += 46;
 }
-static void page_install() {
+static void state(const S& t, bool ok) {  // one line with a mark in front
+    dot(cur.x + 9, cur.y + 11, 9, ok ? rgb(0x4C9A6A) : rgb(0x5A6B8C));
+    if (ok) { line(cur.x + 5, cur.y + 11, cur.x + 8, cur.y + 15, INK, 2); line(cur.x + 8, cur.y + 15, cur.x + 14, cur.y + 7, INK, 2); }
+    cur.y += std::max(24.0f, text(t, {cur.x + 30, cur.y, cur.w - 30, 400}, 15.5f, INK, LEFT, SANS, true)) + 8;
+}
+static bool have_data() { return exists(g_dir + L"\\game\\DATA\\sys\\main.dol"); }
+static bool dump_ready() { return g_dump_ok && (!g_need_key || g_key_ok); }
+static void part_dump() {
     bool busy = g_state == 1;
-    auto state = [](const S& t, bool ok) {  // one line with a mark in front
-        dot(cur.x + 9, cur.y + 11, 9, ok ? rgb(0x4C9A6A) : rgb(0x5A6B8C));
-        if (ok) { line(cur.x + 5, cur.y + 11, cur.x + 8, cur.y + 15, INK, 2); line(cur.x + 8, cur.y + 15, cur.x + 14, cur.y + 7, INK, 2); }
-        cur.y += std::max(24.0f, text(t, {cur.x + 30, cur.y, cur.w - 30, 400}, 15.5f, INK, LEFT, SANS, true)) + 8;
-    };
-    heading("1. Your game dump");
     note("Choose your own Resident Evil: The Darkside Chronicles disc (USA) as an ISO, RVZ or WBFS file. You can also drop it onto this window.");
     if (!g_dump.empty()) state(narrow(g_dump) + (g_dump_info.empty() ? "" : "\n" + g_dump_info), g_dump_ok);
     float x = cur.x;
@@ -853,60 +877,163 @@ static void page_install() {
     cur.y += 46;
     if (g_need_key) note(g_key_ok ? "The key fits." : "ISO and WBFS files are encrypted. Choose a file that holds the common key from your Wii (such as keys.bin), or convert the dump to RVZ with Dolphin; RVZ needs no key.", g_key_ok ? DIM : INK);
     if (!g_dump_error.empty()) note(g_dump_error, rgb(0xFF8A7A), 15.5f);
+}
+static void part_libraries() {
+    if (on_wine()) { note("Not available under Wine: they need DirectX 12 on Windows."); return; }
+    static S card;
+    if (card.empty()) {
+        DISPLAY_DEVICEW d = {sizeof d};
+        for (DWORD i = 0; EnumDisplayDevicesW(0, i, &d, 0); i++) if (d.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) card = narrow(d.DeviceString);
+        if (card.empty()) card = "unknown";
+    }
+    note("These raise the frame rate, but the game also runs without them. They belong to AMD, Intel and NVIDIA and are not part of this project, so they are downloaded from their makers. Your graphics card: " + card + ".");
+    for (size_t i = 0; i < LIBRARIES.size(); i++) {
+        const Library& l = LIBRARIES[i];
+        bool have = have_library(g_dir, l);
+        S size = std::to_string(library_mb(l)) + " MB";
+        if (have && !g_want[i]) state(l.name + S(", ready."), true);
+        else if (toggle(S("want ") + l.id, l.name + S("  ·  ") + size, g_want[i], "Choose it to download it.") && g_state != 1) {
+            if (g_want[i]) g_want[i] = false;
+            else g_asked.push_back({l.name + S(" (") + size + ") comes from " + l.source + ". It is under the licence of " + l.maker + ", not under the licence of this project. By choosing it you accept that licence; the button \"Licence of " + l.maker + "\" shows it." +
+                                    (l.id == S("dlss") ? " NVIDIA only lets adults accept it. If you are under age, ask a parent or guardian." : ""), "Accept", [i] { g_want[i] = true; }});
+        }
+        note(l.what, DIM, 14);
+        float x = cur.x;
+        cur.y -= 4;
+        if (row_button("Licence of " + S(l.maker), x, PLAIN, true, "Opens the licence in your browser.")) ShellExecuteW(g_wnd, L"open", l.licence, 0, 0, SW_SHOWNORMAL);
+        cur.y += 48;
+    }
+    if (!g_lib_error.empty() && g_state != 1) note("Not downloaded. " + g_lib_error, rgb(0xFF8A7A), 15);
+}
+static void part_progress() {
+    S now;
+    { std::lock_guard<std::mutex> l(g_work->m); now = g_work->now; }
+    float p = g_work->part;
+    text(g_work->cancel ? "Cancelling…" : now, {cur.x, cur.y, cur.w - 120, 24}, 17, INK);
+    text((p > 0 ? std::to_string((int)(p * 100)) + "%   " : S()) + std::to_string(std::min((int)g_work->steps, g_all_steps)) + "/" + std::to_string(g_all_steps), {cur.x + cur.w - 120, cur.y, 120, 24}, 15.5f, ICE, RIGHT);
+    fill({cur.x, cur.y + 32, cur.w, 8}, FIELD, 4);
+    if (p > 0) fill({cur.x, cur.y + 32, std::max(8.0f, cur.w * ease("bar", p, 10)), 8}, rgb(0x7FB2EA), 4);
+    else { float t = g_still ? 0.4f : 0.5f + 0.5f * sinf((float)g_time * 2.2f); fill({cur.x + (cur.w - 120) * t, cur.y + 32, 120, 8}, rgb(0x7FB2EA), 4); }
+    cur.y += 56;
+    float x = cur.x;
+    if (row_button("Cancel", x, PLAIN, !g_work->cancel, "Finished parts are kept; the next installation continues from there.")) g_work->cancel = true;
+    cur.y += 48;
+}
+static void part_result() {
+    if (g_state == 3) note("Failed: " + g_error, rgb(0xFF8A7A), 15.5f);
+    if (g_state == 4) note("Cancelled. Finished parts are kept.", INK, 15.5f);
+    if (!g_work) return;
+    std::vector<S> l;
+    { std::lock_guard<std::mutex> k(g_work->m); l = g_work->log; }
+    S all;
+    for (size_t i = l.size() > 12 ? l.size() - 12 : 0; i < l.size(); i++) all += l[i] + "\n";
+    float h = text_height(all, cur.w - 32, 13, MONO) + 16;
+    fill({cur.x, cur.y, cur.w, h}, rgb(0x0B1326), 6);
+    text(all, {cur.x + 16, cur.y + 10, cur.w - 32, h}, 13, DIM, LEFT, MONO, true);
+    cur.y += h + 12;
+}
+static void page_install() {
+    bool busy = g_state == 1;
+    float x = cur.x;
+    if (row_button("Open the guide", x, installed() ? PLAIN : STRONG, !busy, "Leads through all of this step by step.")) { open_page(GUIDE); return; }
+    cur.y += 46;
+    if (busy) part_progress();
+    heading("1. Your game dump");
+    part_dump();
     heading("2. Build tools");
     if (!g_tools.empty()) state("C++ compiler ready (llvm-mingw).", true);
     else {
         note("The game is translated and compiled on this computer, which takes a compiler: " + tools_offer() + ".");
         x = cur.x;
-        if (row_button("Download build tools", x, STRONG, !busy)) start(2, [](Work& w) { fetch_tools(g_dir, w, L""); });
+        if (row_button("Download build tools", x, STRONG, !busy)) start(2, "", [](Work& w) { fetch_tools(g_dir, w, L""); });
         cur.y += 46;
     }
     heading("3. Install");
-    if (busy) {
-        S now;
-        { std::lock_guard<std::mutex> l(g_work->m); now = g_work->now; }
-        float p = g_work->part;
-        text(g_work->cancel ? "Cancelling…" : now, {cur.x, cur.y, cur.w - 120, 24}, 17, INK);
-        text((p > 0 ? std::to_string((int)(p * 100)) + "%   " : S()) + std::to_string(std::min((int)g_work->steps, g_all_steps)) + "/" + std::to_string(g_all_steps), {cur.x + cur.w - 120, cur.y, 120, 24}, 15.5f, ICE, RIGHT);
-        fill({cur.x, cur.y + 32, cur.w, 8}, FIELD, 4);
-        if (p > 0) fill({cur.x, cur.y + 32, std::max(8.0f, cur.w * ease("bar", p, 10)), 8}, rgb(0x7FB2EA), 4);
-        else { float t = g_still ? 0.4f : 0.5f + 0.5f * sinf((float)g_time * 2.2f); fill({cur.x + (cur.w - 120) * t, cur.y + 32, 120, 8}, rgb(0x7FB2EA), 4); }
-        cur.y += 56;
-        x = cur.x;
-        if (row_button("Cancel", x, PLAIN, !g_work->cancel, "Finished parts are kept; the next installation continues from there.")) g_work->cancel = true;
-        cur.y += 48;
-    } else {
-        if (installed()) state("The game is installed.", true);
-        bool can = !g_tools.empty() && g_dump_ok && (!g_need_key || g_key_ok);
-        x = cur.x;
-        if (row_button("Install & build", x, STRONG, can, "Extracts the data, translates, compiles, tests and installs the game. Needs about 6 GB of disk space. Saves and settings are not touched.")) {
-            save_settings();
-            Plan p = {g_dir, g_dump, g_key, g_tools};
-            start(STEPS_FULL, [p](Work& w) { install(p, w); });
-        }
-        if (row_button("Only build again", x, PLAIN, !g_tools.empty() && exists(g_dir + L"\\game\\DATA\\sys\\main.dol"), "Uses the game data that is already extracted. For after an update of the launcher.")) {
-            Plan p = {g_dir, L"", L"", g_tools};
-            start(STEPS_BUILD, [p](Work& w) { install(p, w); });
-        }
-        if (row_button("Back to previous build", x, PLAIN, exists(g_dir + L"\\darkside.old.exe"), "Swaps the game with the build before this one.")) {
-            std::wstring a = g_dir + L"\\darkside.exe", b = g_dir + L"\\darkside.old.exe", t = g_dir + L"\\darkside.swap.exe";
-            if (!MoveFileW(a.c_str(), t.c_str()) || !MoveFileW(b.c_str(), a.c_str()) || !MoveFileW(t.c_str(), b.c_str())) say("They cannot be swapped; close the game first."); else say("The previous build is in use again. Press once more to swap back.");
-        }
-        cur.y += 48;
-        if (g_state == 2) note("Installed.", rgb(0x8FE0AE), 16);
-        if (g_state == 3) note("Failed: " + g_error, rgb(0xFF8A7A), 15.5f);
-        if (g_state == 4) note("Cancelled. The game from before is unchanged.", INK, 15.5f);
+    if (installed()) state("The game is installed.", true);
+    x = cur.x;
+    if (row_button("Install & build", x, STRONG, !busy && !g_tools.empty() && dump_ready(), "Extracts the data, translates, compiles, tests and installs the game. Needs about 6 GB of disk space. Saves and settings are not touched.")) {
+        save_settings();
+        Plan p = {g_dir, g_dump, g_key, g_tools};
+        start(STEPS_FULL, "The game is installed and ready to play.", [p](Work& w) { install(p, w); });
     }
-    if (g_work) {
-        std::vector<S> l;
-        { std::lock_guard<std::mutex> k(g_work->m); l = g_work->log; }
-        S all;
-        for (size_t i = l.size() > 12 ? l.size() - 12 : 0; i < l.size(); i++) all += l[i] + "\n";
-        float h = text_height(all, cur.w - 32, 13, MONO) + 16;
-        fill({cur.x, cur.y, cur.w, h}, rgb(0x0B1326), 6);
-        text(all, {cur.x + 16, cur.y + 10, cur.w - 32, h}, 13, DIM, LEFT, MONO, true);
-        cur.y += h + 12;
+    if (row_button("Only build again", x, PLAIN, !busy && !g_tools.empty() && have_data(), "Uses the game data that is already extracted. For after an update of the launcher.")) {
+        Plan p = {g_dir, L"", L"", g_tools};
+        start(STEPS_BUILD, "The game is installed and ready to play.", [p](Work& w) { install(p, w); });
     }
+    if (row_button("Back to previous build", x, PLAIN, !busy && exists(g_dir + L"\\darkside.old.exe"), "Swaps the game with the build before this one.")) {
+        std::wstring a = g_dir + L"\\darkside.exe", b = g_dir + L"\\darkside.old.exe", t = g_dir + L"\\darkside.swap.exe";
+        if (!MoveFileW(a.c_str(), t.c_str()) || !MoveFileW(b.c_str(), a.c_str()) || !MoveFileW(t.c_str(), b.c_str())) say("They cannot be swapped; close the game first."); else say("The previous build is in use again. Press once more to swap back.");
+    }
+    cur.y += 48;
+    part_result();
+    heading("4. Upscaling and generated pictures (optional)");
+    part_libraries();
+    if (!on_wine()) {
+        x = cur.x;
+        if (row_button("Download the chosen ones", x, STRONG, !busy && wanted())) start(wanted() * 2, "", fetch_wanted);
+        cur.y += 46;
+    }
+}
+// The guide for the first start: the same parts, one after another.
+static void guide_welcome() {
+    note("This launcher makes a PC version of Resident Evil: The Darkside Chronicles out of your own Wii disc. The guide takes you through it once. You only choose; the launcher does the rest, on this computer.", INK, 16.5f);
+    heading("What you need");
+    state("Your own dump of the American disc (SBDE08), as RVZ, ISO or WBFS.", dump_ready() || have_data());
+    ULARGE_INTEGER left = {};
+    GetDiskFreeSpaceExW(g_dir.c_str(), &left, 0, 0);
+    state("About 6 GB of free disk space. Free here: " + std::to_string(left.QuadPart >> 30) + " GB.", left.QuadPart >> 30 >= 6);
+    state(g_tools.empty() ? "An internet connection for the free build tools: " + tools_offer() + "." : "The build tools (llvm-mingw).", !g_tools.empty());
+    heading("What happens");
+    note("1.  You choose your dump.\n2.  If you like, you add AMD FSR, Intel XeSS or NVIDIA DLSS.\n3.  The launcher gets the build tools, reads the disc, translates the game's code, compiles it and tries it out. This takes several minutes.\n4.  You play.", INK, 15.5f);
+    note("An experimental fan project, not affiliated with or approved by Capcom or Nintendo. It contains no game files. Do not share the finished game: it contains parts of your disc.");
+}
+static void guide_disc() {
+    part_dump();
+    if (!g_dump_ok && have_data()) state("The data of the game is already here, so you can go on without a dump.", true);
+    heading("No dump yet?");
+    note("Read your disc with CleanRip on your own Wii; it saves an ISO. Then Dolphin can make an RVZ of it: right-click the game there and choose Convert File. An RVZ is smaller and needs no key file. This project does not offer game files or keys.");
+}
+static void guide_upscaling() {
+    part_libraries();
+    note("Later you turn them on under Graphics, together with DirectX 12. You can also come back for them at any time: page Install game.");
+}
+static void guide_install() {
+    bool busy = g_state == 1, full = dump_ready();
+    int libs = wanted();
+    if (busy) { note("You can leave this window open and do something else. The computer is busy for several minutes.", INK, 15.5f); part_progress(); part_result(); return; }
+    state(full ? "Dump: " + narrow(fs::path(g_dump).filename().wstring()) : have_data() ? "The data of the game is already here." : "Dump: go back to the step Your disc and choose it.", full || have_data());
+    state(g_tools.empty() ? "Build tools: are downloaded first. " + tools_offer() + "." : "Build tools: ready.", !g_tools.empty());
+    S names;
+    for (size_t i = 0; i < LIBRARIES.size(); i++) if (g_want[i]) names += (names.empty() ? "" : ", ") + S(LIBRARIES[i].name);
+    if (libs) state("Downloaded at the end: " + names + ".", false);
+    if (installed()) state("The game is installed.", true);
+    cur.y += 8;
+    float x = cur.x;
+    if (row_button(installed() ? "Install again" : "Install & build", x, installed() && libs ? PLAIN : STRONG, full || have_data(), "Does everything in one go. Saves and settings are not touched.")) {
+        save_settings();
+        Plan p = {g_dir, full ? g_dump : L"", g_key, g_tools};
+        start((g_tools.empty() ? 2 : 0) + (full ? STEPS_FULL : STEPS_BUILD) + libs * 2, "The game is installed and ready to play.", [p](Work& w) mutable {
+            if (p.tools.empty()) { fetch_tools(p.dir, w, L""); p.tools = find_tools(p.dir); }
+            install(p, w);
+            fetch_wanted(w);
+        });
+    }
+    if (installed() && libs && row_button("Only download the libraries", x, STRONG)) start(libs * 2, "", fetch_wanted);
+    cur.y += 50;
+    part_result();
+}
+static void guide_ready() {
+    if (!installed()) { note("The game is not installed yet. Go back one step to install it.", INK, 16.5f); return; }
+    state("The game is installed and ready to play.", true);
+    for (auto& l : LIBRARIES) if (have_library(g_dir, l)) state(l.name + S(" is ready. Turn it on under Graphics, Upscaling and generated pictures."), true);
+    if (!g_lib_error.empty()) note("Not downloaded. " + g_lib_error + "\nTry again on the page Install game.", rgb(0xFF8A7A), 15);
+    heading("Good to know");
+    note("Aim with the mouse. " + key_name(val("key_shoot")) + " shoots, " + key_name(val("key_ok")) + " is OK, " + key_name(val("key_reload")) + " reloads and also stands for shaking the remote. All keys can be changed under Controls.", INK, 15.5f);
+    note("Start with a preset under Graphics: Medium suits most computers. If something goes wrong, Help has a safe mode and a report for bug reports.", INK, 15.5f);
+    float x = cur.x;
+    cur.y += 6;
+    if (row_button("Choose graphics", x)) { open_page(0); return; }
+    cur.y += 46;
 }
 static std::vector<S> g_log;
 static void page_help() {
@@ -931,9 +1058,10 @@ static void page_help() {
 struct Page { const char *name, *about; void (*draw)(); };
 static const Page PAGES[] = {
     {"Graphics", "Sharpness, lighting and textures.", page_graphics}, {"Display & HUD", "Screen shape, HUD position, FPS and HDR.", page_screen}, {"Color & sound", "", page_picture}, {"Crosshair", "", page_crosshair},
-    {"Controls", "Keyboard and mouse as Wii Remote and Nunchuk.", page_keys}, {"Patches", "", page_patches}, {"Saves", "", page_saves}, {"Install game", "From your own dump; everything happens on this computer.", page_install}, {"Help", "", page_help}};
-static const int PAGE_N = sizeof PAGES / sizeof *PAGES;
-static float g_scroll, g_scroll_goal;
+    {"Controls", "Keyboard and mouse as Wii Remote and Nunchuk.", page_keys}, {"Patches", "", page_patches}, {"Saves", "", page_saves}, {"Install game", "From your own dump; everything happens on this computer.", page_install}, {"Help", "", page_help},
+    // from here on the guide, which has its own list of steps instead of the menu
+    {"Welcome", "", guide_welcome}, {"Your disc", "", guide_disc}, {"Upscaling", "Optional.", guide_upscaling}, {"Install & build", "", guide_install}, {"Ready", "", guide_ready}};
+static const int PAGE_N = GUIDE, STEPS = sizeof PAGES / sizeof *PAGES - GUIDE;
 static void open_page(int p) {
     if (p == g_page) p = -1;
     if (g_page >= 0 && p >= 0) g_ease["nudge"] = 1;
@@ -943,7 +1071,7 @@ static void open_page(int p) {
     g_list.id.clear();
     if (p == 5) list_patches();
     if (p == 6) list_saves();
-    if (p == 7) g_tools = find_tools(g_dir);
+    if (p == 7 || p >= GUIDE) g_tools = find_tools(g_dir);
     if (p == 8) g_log = log_tail(120);
     if (p < 0) save_settings();
 }
@@ -999,6 +1127,36 @@ static bool corner(const S& id, Box b, int what) {  // 0 full screen, 1 close
     return f.press;
 }
 
+static bool step_open(int i) { return i < 2 || dump_ready() || have_data(); }  // without a dump there is nothing to install
+static void guide_steps(Box b, float pitch) {
+    for (int i = 0; i < STEPS; i++) {
+        int p = GUIDE + i;
+        bool on = step_open(i) && g_page != p, past = p < g_page;
+        Box q = {b.x, b.y + pitch * i, b.w, pitch - 4};
+        Feel f = widget("step " + std::to_string(i), q, on);
+        float now = ease("step/" + std::to_string(i), g_page == p ? 1.0f : 0.0f), g = std::max(f.glow, now), x = q.x + 16, y = q.y + q.h / 2;
+        image(g_strip, {b.x - 26, q.y - 5, 60 + (b.w - 10) * (0.35f + 0.65f * g), q.h + 10}, 0.16f * f.glow + 0.30f * now);
+        if (i + 1 < STEPS) line(x, y + 14, x, y + pitch - 14, fade(ICE, 0.25f), 1.5f);
+        dot(x, y, 13, mix(past ? rgb(0x4C9A6A) : FIELD, ICE, now));
+        if (past) { line(x - 5, y, x - 1, y + 4, INK, 2); line(x - 1, y + 4, x + 6, y - 5, INK, 2); }
+        else text(std::to_string(i + 1), {x - 13, y - 13, 26, 26}, 15, mix(INK, DARK, now), CENTER, BOLD);
+        text(PAGES[p].name, {x + 26, q.y, q.w - 44, q.h}, 20, fade(mix(rgb(0xBDCBE2), rgb(0xFFFFFF), g), on || now > 0.5f ? 1 : 0.45f), LEFT, SERIF);
+        focus_box(q, f);
+        if (f.press) { open_page(p); return; }
+    }
+}
+static void guide_footer(Box b) {  // the buttons below a step
+    int i = g_page - GUIDE;
+    bool busy = g_state == 1, last = i == STEPS - 1, any = false;
+    for (auto& l : LIBRARIES) any |= have_library(g_dir, l);
+    S next = i == 0 ? "Begin" : i == 2 && !wanted() && !any ? "Skip" : last ? installed() ? "Play" : "Close" : "Next";
+    float w = std::max(110.0f, wide_enough(next)), x = b.x + b.w - w;
+    bool on = last || (step_open(i + 1) && !(i == 3 && (busy || !installed())));
+    if (button("guide next", {x, b.y, w, 38}, next, STRONG, on)) { if (last) { open_page(-1); if (installed()) play(false); } else { open_page(g_page + 1); g_focus = "guide next"; } return; }
+    if (i > 0 && button("guide back", {x - 106, b.y, 98, 38}, "Back", PLAIN, !busy)) { open_page(g_page - 1); return; }
+    if (button("guide leave", {b.x, b.y, 130, 38}, "Leave guide", PLAIN, true, "To the menu. The guide is also on the page Install game.")) open_page(-1);
+}
+
 static void page_view(Box b, float slide, bool compact) {
     const Page& p = PAGES[g_page];
     float nudge = ease("nudge", 0, 14);
@@ -1006,9 +1164,11 @@ static void page_view(Box b, float slide, bool compact) {
     frame(b, fade(ICE, 0.16f), 1, 10);
     float pad = compact ? 22.0f : 32.0f, x = b.x + pad + nudge * 26, top = b.y + (compact ? 14.0f : 22.0f);
     text(p.name, {x, top, b.w - pad * 2 - 80, 38}, 31, INK, LEFT, SERIF);
+    if (g_page >= GUIDE && compact) text("Step " + std::to_string(g_page - GUIDE + 1) + " of " + std::to_string(STEPS), {x, top + 7, b.w - pad * 2, 30}, 15, ICE, RIGHT);
     float tw = text_width(p.name, 31, SERIF);
     if (tw + 40 + text_width(p.about, 15) < b.w - pad * 2 - 80) text(p.about, {x + tw + 22, top + 7, b.w, 30}, 15, DIM);
-    Box view = {b.x + 4, top + 50, b.w - 8, b.h - (top + 50 - b.y) - 40};
+    bool guide = g_page >= GUIDE;
+    Box view = {b.x + 4, top + 50, b.w - 8, b.h - (top + 50 - b.y) - (guide ? 84.0f : 40.0f)};
     static float content;
     float most = std::max(0.0f, content - view.h);
     if (view.has(in.x, in.y) && !g_off) g_scroll_goal -= in.wheel * 90;
@@ -1052,14 +1212,39 @@ static void page_view(Box b, float slide, bool compact) {
     g_clip = {0, 0, 1e6f, 1e6f};
     unclip();
     if (most > 0 && g_scroll < most - 2) gradient({view.x, view.y + view.h - 26, view.w - 16, 26}, rgb(0x070C1A, 0), rgb(0x070C1A, 0.95f), true);
-    fill({b.x + 14, b.y + b.h - 38, b.w - 28, 1}, fade(ICE, 0.12f));
+    if (!guide) fill({b.x + 14, b.y + b.h - 38, b.w - 28, 1}, fade(ICE, 0.12f));
+    if (guide && g_page >= GUIDE) { fill({b.x + 14, b.y + b.h - 82, b.w - 28, 1}, fade(ICE, 0.12f)); guide_footer({x, b.y + b.h - 78, b.w - pad * 2, 38}); }
     text(g_hint, {x, b.y + b.h - 36, b.w - pad * 2, 32}, 14.5f, DIM);
     (void)slide;
 }
 
+// The splash screen: the logo comes out of the dark, then glides to its place while the window appears behind it.
+// Where Windows is set to show no animations it stands still.
+static double g_splash = -1;  // when it began, or -1
+static const float SPLASH_HOLD = 2.0f, SPLASH_END = 2.7f;
+static Box g_logo_at;
+static void logo(Box b) { g_logo_at = b; if (g_splash < 0) image(g_logo, b); }
+static void splash(float W, float H) {
+    float t = (float)(g_time - g_splash);
+    if (t >= (g_still ? SPLASH_HOLD : SPLASH_END)) { g_splash = -1; image(g_logo, g_logo_at); return; }
+    float in_ = g_still ? 1 : std::min(1.0f, t / 0.7f), k = std::max(0.0f, (t - SPLASH_HOLD) / (SPLASH_END - SPLASH_HOLD));
+    k = k * k * (3 - 2 * k);
+    float w = std::min(W * 0.62f, 760.0f), h = w * g_logo.h / std::max(1u, g_logo.w), grow = g_still ? 1 : 1 + 0.025f * std::min(t, SPLASH_HOLD);
+    Box a = {(W - w * grow) / 2, H * 0.44f - h * grow / 2, w * grow, h * grow}, z = g_logo_at;
+    fill({0, 0, W, H}, rgb(0x03060F, 1 - k));
+    glow(W / 2, H * 0.44f, W * 0.5f, H * 0.6f, rgb(0x2A4F86, 0.34f * in_ * (1 - k)), rgb(0x2A4F86, 0), {0, 0, W, H});
+    image(g_logo, {a.x + (z.x - a.x) * k, a.y + (z.y - a.y) * k, a.w + (z.w - a.w) * k, a.h + (z.h - a.h) * k}, in_);
+    text("An unofficial fan project. Not affiliated with or approved by Capcom or Nintendo.", {20, H - 64, W - 40, 30}, 14.5f, fade(DIM, in_ * (1 - k)), CENTER, SANS, W < 640);
+}
 static void scene() {
     float W = g_w / u, H = g_h / u;
     bool compact = W < 1080 || H < 640;
+    if (g_splash >= 0) {  // any key or click shortens it, and does nothing else
+        if (in.key || in.hit) g_splash = std::min(g_splash, g_time - SPLASH_HOLD);
+        in.key = 0;
+        in.hit = in.up = false;
+        in.x = in.y = -1;
+    }
     g_hand = g_over = false;
     g_hint.clear();
     g_spots.clear();
@@ -1070,15 +1255,18 @@ static void scene() {
     static const int ORDER[PAGE_N] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     if (!compact) {
         float lw = 560 - 250 * slide, lh = lw * g_logo.h / std::max(1u, g_logo.w), top = 226 - 96 * slide;
-        image(g_logo, {40 - 6 * slide, 28 - 6 * slide, lw, lh});
+        logo({40 - 6 * slide, 28 - 6 * slide, lw, lh});
+        if (g_page >= GUIDE) guide_steps({62, top + 6, 268, 0}, std::min(56.0f, (H - top - 30) / STEPS));
+        else {
         main_button({62, top, 268, 60});
         float pitch = std::min(44.0f, (H - top - 76 - 24) / PAGE_N);
         for (int i = 0; i < PAGE_N; i++) nav_item(ORDER[i], {62, top + 80 + pitch * i, 268, pitch - 4}, pitch < 36);
+        }
         if (g_page >= 0) page_view({W - (W - 376) * slide + 0.0f, 30, W - 376 - 30, H - 60}, slide, false);
     } else if (g_page < 0) {
         float lw = std::min(W - 40, 560.0f), lh = lw * g_logo.h / std::max(1u, g_logo.w);
         if (lh > H * 0.3f) { lh = H * 0.3f; lw = lh * g_logo.w / g_logo.h; }
-        image(g_logo, {(W - lw) / 2, 14, lw, lh});
+        logo({(W - lw) / 2, 14, lw, lh});
         int per = W > 900 ? 3 : W > 480 ? 2 : 1, rows = (PAGE_N + per - 1) / per;
         float y = lh + 34, bw = std::min(300.0f, W - 80), cw = std::min(270.0f, (W - 60) / per), x0 = (W - cw * per) / 2 + 16;
         main_button({(W - bw) / 2, y, bw, 56});
@@ -1087,7 +1275,7 @@ static void scene() {
     } else {
         if (button("back", {14, 12, 96, 34}, "‹  Menu")) open_page(-1);
         float lh = 40, lw = lh * g_logo.w / std::max(1u, g_logo.h);
-        image(g_logo, {(W - lw) / 2, 8, lw, lh});
+        logo({(W - lw) / 2, 8, lw, lh});
         if (g_page >= 0) page_view({10 + (1 - slide) * W * 0.4f, 56, W - 20, H - 66}, slide, true);
     }
     if (corner("full", {W - (g_full ? 84.0f : 46.0f), 6, 32, 28}, 0)) { full_screen(!g_full); return; }
@@ -1119,6 +1307,7 @@ static void scene() {
     } else g_ease["ask"] = 0;
     if (!g_over && in.hit && g_page < 0) { g_shots.push_back({in.x / W, in.y / H, g_time, (u32)(g_time * 1000) * 31 + 7}); if (g_shots.size() > 40) g_shots.erase(g_shots.begin()); }
     if (!g_over && in.x >= 0 && g_page < 0) crosshair(in.x, in.y, 17 * std::min(150, val("cross_size")) / 100.0f, 7);
+    if (g_splash >= 0) splash(W, H);
 }
 // The keyboard moves the focus to the next widget in that direction.
 static void steer() {
@@ -1173,7 +1362,7 @@ static void picture() {
     ScreenToClient(g_wnd, &p);
     bool here = GetForegroundWindow() == g_wnd && PtInRect(&r, p);
     if (here || in.down) { in.x = p.x / u; in.y = p.y / u; } else if (!in.hit && !in.up) in.x = in.y = -1;
-    steer();
+    if (g_splash < 0) steer();
     if (!draw_begin(g_wnd)) return;
     scene();
     draw_end();
@@ -1232,11 +1421,16 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     case WM_KILLFOCUS: g_waiting.clear(); return 0;
     case WM_DROPFILES: {
         wchar_t f[4096];
-        if (DragQueryFileW((HDROP)a, 0, f, 4096) && g_state != 1) { g_dump = f; look_at_dump(); if (g_page != 7) open_page(7); }
+        if (DragQueryFileW((HDROP)a, 0, f, 4096) && g_state != 1) { g_dump = f; look_at_dump(); int to = g_page >= GUIDE ? GUIDE + 1 : 7; if (g_page != to) open_page(to); }
         DragFinish((HDROP)a);
         return 0;
     }
-    case WM_APP: g_tools = find_tools(g_dir); if (g_state == 2 && g_all_steps != 2) say("The game is installed and ready to play."); FlashWindow(w, TRUE); return 0;
+    case WM_APP:
+        g_tools = find_tools(g_dir);
+        if (g_state == 2 && g_page == GUIDE + 3) open_page(GUIDE + 4);
+        else if (g_state == 2 && !g_done.empty()) say(g_done + (g_lib_error.empty() ? "" : "\n\nNot downloaded. " + g_lib_error));
+        FlashWindow(w, TRUE);
+        return 0;
     case WM_CLOSE:
         if (g_state == 1) {
             g_asked.push_back({"The installation is still running. Cancel it and quit? Finished parts are kept.", "Quit", [] { g_work->cancel = true; DestroyWindow(g_wnd); }});
@@ -1267,15 +1461,16 @@ static int headless(const std::vector<std::wstring>& a) {  // --install [DUMP] [
     fflush(stdout);
     return 1;
 }
-static int shoot(const std::vector<std::wstring>& a) {  // --shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]: a picture for the tests; page -1 is the menu, -2 a question
+static int shoot(const std::vector<std::wstring>& a) {  // --shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]: a picture for the tests; page -1 is the menu, -2 a question, -3 the splash screen (X: seconds)
     g_still = true;
     int page = _wtoi(a[2].c_str());
     g_w = _wtoi(a[3].c_str());
     g_h = _wtoi(a[4].c_str());
     set_scale(1);
     if (page >= 0) open_page(page);
+    if (page == -3) { g_still = false; g_splash = 0; g_time = a.size() > 5 ? _wtof(a[5].c_str()) : 1.5; }
     if (page == -2) g_asked.push_back({"Replace the current saves with the backup 2026-12-30 21.00.00? The current saves are backed up first.", "Restore", [] {}});
-    if (a.size() > 6) { in.x = (float)_wtof(a[5].c_str()); in.y = (float)_wtof(a[6].c_str()); }
+    if (a.size() > 6 && page != -3) { in.x = (float)_wtof(a[5].c_str()); in.y = (float)_wtof(a[6].c_str()); }
     for (int i = 0; i < 5; i++) {
         if (a.size() > 8) { in.hit = i == 1; in.up = i == 2; }
         if (a.size() > 7) g_scroll_goal = (float)_wtof(a[7].c_str());
@@ -1297,6 +1492,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     LPWSTR* v = CommandLineToArgvW(GetCommandLineW(), &n);
     std::vector<std::wstring> a(v + 1, v + n);
     if (!a.empty() && a[0] == L"--install") return headless(a);
+    if (a.size() == 2 && a[0] == L"--library") {  // fsr, xess or dlss: gets that library without a window. The licence of its maker applies.
+        Work w;
+        w.echo = stdout;
+        for (auto& l : LIBRARIES) if (a[1] == wide(l.id)) try { fetch_library(g_dir, l, w); return 0; } catch (Fail& f) { printf("FAILED: %s\n", f.what.c_str()); return 1; }
+        printf("unknown library\n");
+        return 1;
+    }
     if (a.size() == 3 && a[0] == L"--translate") {  // main.dol, folder: only the C++ of the game, for development
         try { HRSRC r = FindResourceW(0, L"HOOKS.TXT", L"SOURCE"); make_dirs(a[2]); translate(read_file(a[1]), S((const char*)LockResource(LoadResource(0, r)), SizeofResource(0, r)), a[2], 0); return 0; } catch (Fail& f) { printf("%s\n", f.what.c_str()); return 1; }
     }
@@ -1343,6 +1545,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ShowWindow(g_wnd, ini_int(L"launcher", "maximized", 0) ? SW_SHOWMAXIMIZED : SW_SHOW);
     if (ini_int(L"launcher", "fullscreen", 0)) full_screen(true);
     if (!a.empty() && a[0] == L"--play") play(false);  // for a shortcut straight into the game
+    else g_splash = 0;
+    if (!installed()) open_page(GUIDE);
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) return 0; TranslateMessage(&m); DispatchMessageW(&m); }
