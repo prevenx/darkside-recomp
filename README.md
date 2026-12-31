@@ -46,6 +46,20 @@ This is **not part of the current version yet**:
 - Works with mouse or keyboard, in a window or in full screen.
 - Save backups, data patches, a safe mode and a report for bug reports.
 
+### Keyboard and mouse prompts
+
+The game shows the keys and mouse buttons you really press, in the menus and during play. The dark parts of this picture were added to point out the prompts:
+
+<p align="center">
+  <img src="docs/prompts-ingame.png" width="80%" alt="Prompts in the game: arrow keys select, mouse or Shift OK, Tab or C Back, right click to go left or right, key 1 to enter the game">
+</p>
+
+Change a key in the launcher and the prompts change with it. Above are the default keys, below an example with other keys:
+
+<p align="center">
+  <img src="docs/prompts-keys.png" width="80%" alt="The same prompts with the default keys and with Backspace, E, Space, right click and Ctrl">
+</p>
+
 ### Widescreen and ultrawide
 
 - Wider screens show more of the scene at the sides, and taller screens show more above and below. Nothing is stretched.
@@ -203,7 +217,7 @@ Please do not attach game files, keys or a built `darkside.exe` to an issue.
 
 ## Legal
 
-This is a fan project. It is not affiliated with or approved by Capcom or Nintendo. *Resident Evil* and its characters belong to Capcom; *Wii* is a trademark of Nintendo. The logo and the other launcher artwork are drawn by `launcher/art.py` and contain nothing from the game.
+This is a fan project. It is not affiliated with or approved by Capcom or Nintendo. *Resident Evil* and its characters belong to Capcom; *Wii* is a trademark of Nintendo. The logo and the other launcher artwork are drawn by `launcher/art.py` and contain nothing from the game. The pictures of the prompts show small parts of the game, which belong to Capcom.
 
 This source code and the launcher artwork are free software under the [GNU General Public License, version 3](LICENSE). They come without any warranty. If you share a changed version, you must share its source code under the same licence. The licence does not cover the game: its code, data and pictures still belong to their owners, also after translation.
 
