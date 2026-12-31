@@ -29,7 +29,7 @@ void hook_report(Ctx* c) {
     logf("%s", out.c_str());
 }
 
-float g_aim[2];
+float g_aim[4];
 
 // Keeps the aim on the screen: clamps x and y, in pixels of 640x480, to the picture. The game's own version knows only 16:9.
 void hook_aim_clamp(Ctx* c) {
@@ -65,6 +65,9 @@ void hook_kpad_read(Ctx* c) {
     if (!ok) return;
     Input in = input_state();
     patches_frame();
+    g_aim[2] = in.x;
+    g_aim[3] = in.y;
+    pointer_to_game(in.x, in.y);
     g_aim[0] = in.x;
     g_aim[1] = in.y;
     in.x *= 0.8f;  // the game stretches the pointer by 1/0.8 and 1/0.6 to keep the hand off the screen edges

@@ -50,6 +50,7 @@ void settings_load() {
     g_set.shafts = num("shafts", 0, 0, 100);
     g_set.fx_res = num("fx_res", 1, 0, 3);
     g_set.tex_bias = num("tex_bias", 0, -2, 2);
+    g_set.film_fill = num("film_fill", 1, 0, 1);
     g_set.vignette = num("vignette", 0, 0, 100);
     g_set.grain = num("grain", 0, 0, 100);
     g_set.warmth = num("warmth", 0, -100, 100);

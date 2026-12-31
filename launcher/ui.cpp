@@ -25,7 +25,7 @@ struct Opt { const char* key; int def, v; };
 static Opt g_opt[] = {
     {"api", 0}, {"upscale", 0}, {"framegen", 0}, {"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"pixelated", 0}, {"tex_hd", 0}, {"tex_dump", 0}, {"relief", 0}, {"gloss", 0},
     {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"fx_res", 1}, {"tex_bias", 0}, {"vignette", 0}, {"grain", 0}, {"warmth", 0}, {"hdr", 0}, {"hdr_white", 200}, {"hdr_peak", 800},
-    {"fullscreen", 0}, {"width", 1280}, {"height", 720}, {"aspect", 0}, {"hud", 100}, {"fps", 240}, {"vsync", 0}, {"show_fps", 0},
+    {"fullscreen", 0}, {"width", 1280}, {"height", 720}, {"aspect", 0}, {"hud", 100}, {"film_fill", 1}, {"fps", 240}, {"vsync", 0}, {"show_fps", 0},
     {"brightness", 0}, {"contrast", 100}, {"gamma", 100}, {"saturation", 100}, {"volume", 100},
     {"cross_style", 3}, {"cross_size", 100}, {"cross_tint", 1}, {"cross_color", 0x00FF66},
     {"key_shoot", 1}, {"key_ok", 2}, {"key_ok2", 32}, {"key_reload", 82}, {"key_plus", 13}, {"key_plus2", 27}, {"key_minus", 9}, {"key_z", 160}, {"key_c", 67}, {"key_home", 72},
@@ -143,45 +143,60 @@ static bool toggle(const S& id, const S& label, bool v, const char* hint) {
     return f.press;
 }
 static void check(const char* key, const char* label, const char* hint) { if (toggle(key, label, val(key) != 0, hint)) val(key) = !val(key); }
-static void slider(const char* key, const char* label, int lo, int hi, int step, const char* unit, const char* hint, const char* zero = 0) {
-    Box b = {cur.x - 8, cur.y, cur.w + 16, 54};
-    g_adjust[key] = true;
-    Feel f = widget(key, b, true, hint);
-    int& v = val(key);
-    v = std::max(lo, std::min(hi, v));
-    if (f.held) { float t = (in.x - cur.x) / cur.w; v = std::max(lo, std::min(hi, lo + (int)floorf((hi - lo) * t / step + 0.5f) * step)); }
-    if (g_focus == key && !g_off && (in.key == VK_LEFT || in.key == VK_RIGHT)) v = std::max(lo, std::min(hi, v + (in.key == VK_LEFT ? -step : step)));
-    float t = ease(S(key) + "/", (float)(v - lo) / (hi - lo), f.held ? 60 : 18), y = b.y + 38;
-    fill(b, fade(ICE, 0.09f * f.glow), 6);
-    text(label, {cur.x, b.y + 4, cur.w - 90, 24}, 16, INK);
-    text(!v && zero ? S(zero) : std::to_string(v) + unit, {cur.x + cur.w - 110, b.y + 4, 110, 24}, 16, ICE, RIGHT);
-    fill({cur.x, y - 2, cur.w, 4}, FIELD, 2);
-    fill({cur.x, y - 2, cur.w * t, 4}, rgb(0x7FB2EA), 2);
-    dot(cur.x + cur.w * t, y, 7 + 2.5f * f.glow, INK);
-    dot(cur.x + cur.w * t, y, 2.5f, DARK);
-    focus_box(b, f);
-    cur.y += 60;
+// The open list of a choice. It lies on top of the page, which does not react until the list is closed again.
+static struct { S id; std::vector<S> names; int now = 0, picked = -1; Box at; } g_list;
+static void close_list() { g_focus = g_list.id; g_list.id.clear(); }
+static void draw_list(float W, float H) {
+    const float ROW = 32;
+    int n = (int)g_list.names.size();
+    float in_ = ease("list", 1, 20), w = g_list.at.w, h = n * ROW + 10, below = g_list.at.y + g_list.at.h + 4;
+    for (const S& t : g_list.names) w = std::max(w, text_width(t, 15.5f) + 52);
+    Box b = {std::max(8.0f, g_list.at.x + g_list.at.w - w), below + h <= H - 8 ? below : g_list.at.y - h - 4 >= 8 ? g_list.at.y - h - 4 : std::max(8.0f, H - h - 8), w, h};
+    b.y -= (1 - in_) * 6;
+    if (in.key == VK_ESCAPE || (in.hit && !b.has(in.x, in.y))) { in.key = 0; in.hit = false; close_list(); return; }
+    fill({b.x - 3, b.y - 1, b.w + 6, b.h + 7}, rgb(0x02040A, 0.5f * in_), 9);
+    fill(b, rgb(0x16223F, in_), 7);
+    frame(b, fade(ICE, 0.45f * in_), 1, 7);
+    for (int i = 0; i < n; i++) {
+        Box q = {b.x + 5, b.y + 5 + i * ROW, b.w - 10, ROW};
+        Feel f = widget("list " + std::to_string(i), q);
+        fill(q, fade(ICE, 0.18f * f.glow), 5);
+        text(g_list.names[i], {q.x + 26, q.y, q.w - 32, q.h}, 15.5f, fade(i == g_list.now ? rgb(0xFFFFFF) : mix(rgb(0xBDCBE2), INK, f.glow), in_), LEFT, i == g_list.now ? BOLD : SANS);
+        if (i == g_list.now) dot(q.x + 13, q.y + q.h / 2, 3.5f, fade(ICE, in_));
+        if (f.press) { g_list.picked = i; g_list.id.clear(); g_focus.clear(); return; }
+    }
 }
-static void arrow(float x, float y, int way, Color c) { line(x - way * 3.0f, y - 5, x + way * 2.0f, y, c, 1.8f); line(x + way * 2.0f, y, x - way * 3.0f, y + 5, c, 1.8f); }
-// Returns the new index. Click the left end for the one before, anywhere else for the next.
+// A field that opens a list. Returns the new index. The left and right keys change it without opening the list.
 static int choice(const S& id, const char* label, const std::vector<S>& names, int i, const char* hint) {
+    static S last;  // whose list was open
     Box b = {cur.x - 8, cur.y, cur.w + 16, 42};
     g_adjust[id] = true;
     Feel f = widget(id, b, true, hint);
     float w = std::min(cur.w * 0.56f, 230.0f);
     Box s = {cur.x + cur.w - w, b.y + 4, w, 34};
-    int n = (int)names.size(), by = 0;
-    if (f.press) by = in.up && in.x < s.x + 34 && in.x >= s.x ? -1 : 1;
-    if (g_focus == id && !g_off && (in.key == VK_LEFT || in.key == VK_RIGHT)) by = in.key == VK_LEFT ? -1 : 1;
+    int n = (int)names.size();
     i = std::max(0, std::min(n - 1, i));
-    if (by) { i = (i + by + n) % n; g_ease[id + "/"] = (float)by; }
-    float slip = ease(id + "/", 0, 16);
-    fill(b, fade(ICE, 0.09f * f.glow), 6);
+    if (last == id && g_list.picked >= 0) { i = std::min(n - 1, g_list.picked); g_list.picked = -1; g_focus = id; }
+    if (g_focus == id && !g_off && (in.key == VK_LEFT || in.key == VK_RIGHT)) i = std::max(0, std::min(n - 1, i + (in.key == VK_LEFT ? -1 : 1)));
+    if (f.press) {
+        g_list.id = last = id;
+        g_focus = "list " + std::to_string(i);
+        g_ease["list"] = 0;
+        g_active.clear();
+        in.hit = in.up = false;  // this click is used up
+        in.key = 0;
+    }
+    bool open = g_list.id == id;
+    if (open) { g_list.names = names; g_list.now = i; g_list.at = s; }
+    float lit = open ? 1 : f.glow;
+    fill(b, fade(ICE, 0.09f * lit), 6);
     text(label, {cur.x, b.y, cur.w - w - 10, b.h}, 16, INK);
-    fill(s, mix(FIELD, rgb(0x31446B), f.glow), 5);
-    text(names[i], {s.x + 28 + slip * 14, s.y, s.w - 56, s.h}, 15.5f, fade(INK, 1 - fabsf(slip)), CENTER);
-    arrow(s.x + 15, s.y + 17, -1, mix(DIM, INK, f.glow));
-    arrow(s.x + s.w - 15, s.y + 17, 1, mix(DIM, INK, f.glow));
+    fill(s, mix(FIELD, rgb(0x31446B), lit), 5);
+    if (open) frame(s, fade(ICE, 0.6f), 1, 5);
+    text(names[i], {s.x + 13, s.y, s.w - 42, s.h}, 15.5f, INK);
+    float x = s.x + s.w - 17, y = s.y + 17, way = open ? -1.0f : 1.0f;
+    line(x - 5, y - 2.5f * way, x, y + 2.5f * way, mix(DIM, INK, lit), 1.8f);
+    line(x, y + 2.5f * way, x + 5, y - 2.5f * way, mix(DIM, INK, lit), 1.8f);
     focus_box(b, f);
     cur.y += 46;
     return i;
@@ -190,10 +205,12 @@ static void choose(const char* key, const char* label, const std::vector<S>& nam
     int at = (int)(std::find(values.begin(), values.end(), val(key)) - values.begin());
     bool own = at == (int)values.size();  // set by hand in settings.ini: shown, and kept until the player picks something else
     std::vector<S> n = names;
-    if (own) n.push_back(std::to_string(val(key)));
+    if (own) n.push_back("Custom: " + std::to_string(val(key)));
     int i = choice(key, label, n, at, hint);
     if (i < (int)values.size()) val(key) = values[i];
 }
+static void strength(const char* key, const char* label, const char* hint) { choose(key, label, {"Off", "Very low", "Low", "Medium", "High", "Full"}, {0, 20, 40, 60, 80, 100}, hint); }
+static void amount(const char* key, const char* label, const char* hint) { choose(key, label, {"Off", "Light", "Medium", "Strong", "Very strong"}, {0, 25, 50, 75, 100}, hint); }
 
 // ---------------------------------------------------------------- pictures
 static Image g_logo, g_strip, g_fog, g_back;
@@ -540,17 +557,17 @@ static void page_graphics() {
     heading("Picture");
     choose("scale", "Render resolution", {"1× (480p, Wii)", "2× (960p)", "3× (1440p)", "4× (1920p)", "5× (2400p)", "6× (2880p)"}, {1, 2, 3, 4, 5, 6}, "Has the most effect on sharpness and on the load of the graphics card.");
     choose("aniso", "Anisotropic filtering", {"Off", "2×", "4×", "8×", "16×"}, {1, 2, 4, 8, 16}, "Clearer textures on slanted and distant surfaces.");
-    slider("sharpen", "Sharpening", 0, 100, 5, "%", "Crisper final picture.", "Off");
+    choose("sharpen", "Sharpening", {"Off", "Light", "Medium", "Strong", "Very strong"}, {0, 15, 30, 50, 80}, "Crisper final picture.");
     check("trilinear", "Trilinear filtering", "Smoother transitions between texture detail levels.");
     check("fxaa", "Smooth edges (FXAA)", "Reduces jagged edges.");
     check("pixelated", "Sharp pixels (retro)", "Most visible at 1× render resolution.");
     next_column();
     heading("Lighting");
-    slider("ao", "Ambient occlusion", 0, 100, 5, "%", "Soft shadows in corners and under objects. Cheap.", "Off");
-    slider("rt_shadows", "Ray traced shadows (experimental)", 0, 100, 5, "%", "Shadows of characters, traced along the sunlight. Replaces the coarse original shadows.", "Off");
-    slider("rt_reflect", "Ray traced reflections (experimental)", 0, 100, 5, "%", "Dark and wet floors reflect their surroundings. The most demanding effect.", "Off");
+    strength("ao", "Ambient occlusion", "Soft shadows in corners and under objects. Cheap.");
+    strength("rt_shadows", "RT shadows (experimental)", "Ray tracing: shadows of characters along the sunlight. Replaces the coarse original shadows.");
+    strength("rt_reflect", "RT reflections (experimental)", "Ray tracing: dark and wet floors reflect their surroundings. The most demanding effect.");
     note("Ray tracing is experimental and still has many bugs: reflections can flicker and some places can look too dark. If something looks wrong, turn the reflections off first, then the shadows.", val("rt_shadows") || val("rt_reflect") ? INK : DIM);
-    slider("shafts", "Volumetric light", 0, 100, 5, "%", "Shafts of sunlight in dusty air.", "Off");
+    strength("shafts", "Volumetric light", "Shafts of sunlight in dusty air.");
     choose("fx_res", "Detail of the lighting", {"Low", "Normal", "High", "Full"}, {0, 1, 2, 3}, "How finely shadows in corners, ray tracing and volumetric light are calculated. High and Full are demanding.");
     end_columns();
     if (!on_wine()) page_upscaling();
@@ -560,8 +577,8 @@ static void page_graphics() {
     check("tex_dump", "Save original textures", "Writes the textures you meet while playing to textures\\original, to improve with AI and put into textures\\hd.");
     choose("tex_bias", "Texture sharpness", {"Softer", "Soft", "Normal", "Sharp", "Very sharp"}, {-2, -1, 0, 1, 2}, "Sharper textures in the distance; too much of it shimmers in motion.");
     next_column();
-    slider("relief", "Surface relief", 0, 100, 5, "%", "Skin, cloth, wood and stone get depth from their textures (PBR style).", "Off");
-    slider("gloss", "Surface gloss", 0, 100, 5, "%", "Smooth surfaces catch the sunlight (PBR style).", "Off");
+    strength("relief", "Surface relief", "Skin, cloth, wood and stone get depth from their textures (PBR style).");
+    strength("gloss", "Surface gloss", "Smooth surfaces catch the sunlight (PBR style).");
     end_columns();
 }
 static void page_screen() {
@@ -583,7 +600,8 @@ static void page_screen() {
     int i = which[choice("size", "Window size", names, at, "Size of the game window at the start. It can still be resized.")];
     if (i >= 0) { val("width") = SIZES[i][0]; val("height") = SIZES[i][1]; }
     choose("aspect", "Screen shape", {"16:9 (original)", "Match window", "16:10", "4:3", "21:9 ultrawide", "32:9 super ultrawide", "9:16 portrait"}, {0, 2, 3, 1, 4, 5, 6}, "Shows more to the sides or above and below, without stretching. \"Match window\" fits any monitor.");
-    slider("hud", "HUD distance to edges", 0, 100, 5, "%", "0% keeps the HUD in the 16:9 area in the middle, 100% puts it at the screen edges.");
+    choose("hud", "HUD position", {"Screen edges", "Near the edges", "Halfway", "16:9 area"}, {100, 75, 50, 0}, "Where health, ammunition and the other displays sit on a wide or tall screen.");
+    choose("film_fill", "Films", {"Fill the screen", "Original shape"}, {1, 0}, "On a wide or tall screen: films either fill it and lose a little at the edges, or are shown whole with blurred sides.");
     next_column();
     if (!on_wine()) {  // there it is always DXVK
         heading("Graphics interface");
@@ -598,8 +616,8 @@ static void page_screen() {
     check("show_fps", "Show FPS", "A small number in the corner of the picture.");
     heading("HDR");
     check("hdr", "HDR", "Needs an HDR monitor with HDR switched on in the system. Otherwise the game uses normal colors.");
-    slider("hdr_white", "Picture brightness", 80, 500, 10, " nit", "Brightness of plain white while HDR is on.");
-    slider("hdr_peak", "Peak brightness", 200, 2000, 50, " nit", "Brightness of glaring light. Set it to what your monitor can do.");
+    choose("hdr_white", "Picture brightness", {"Dark (120 nits)", "Dim (160 nits)", "Normal (200 nits)", "Bright (250 nits)", "Brighter (300 nits)", "Very bright (400 nits)"}, {120, 160, 200, 250, 300, 400}, "Brightness of plain white while HDR is on.");
+    choose("hdr_peak", "Peak brightness", {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits"}, {400, 600, 800, 1000, 1500, 2000}, "Brightness of glaring light. Choose what your monitor can do.");
     end_columns();
     cur.y += 8;  // a small screen that shows what the choice means
     static const float RATIO[] = {16 / 9.0f, 4 / 3.0f, 0, 1.6f, 21 / 9.0f, 32 / 9.0f, 9 / 16.0f};
@@ -657,14 +675,14 @@ static void page_picture() {
     }
     columns();
     heading("Color");
-    slider("brightness", "Brightness", -50, 50, 1, "", "Moves all colors brighter or darker.");
-    slider("contrast", "Contrast", 50, 150, 1, "%", "Distance between dark and bright.");
-    slider("gamma", "Gamma", 50, 200, 1, "%", "Lifts dark areas without making bright ones glare.");
-    slider("saturation", "Saturation", 0, 200, 1, "%", "0% is black and white.");
-    slider("warmth", "Color temperature", -100, 100, 5, "", "Below 0 colder and bluer, above 0 warmer.");
+    choose("brightness", "Brightness", {"Much darker", "Darker", "Slightly darker", "Normal", "Slightly brighter", "Brighter", "Much brighter"}, {-20, -10, -5, 0, 5, 10, 20}, "Moves all colors brighter or darker.");
+    choose("contrast", "Contrast", {"Very soft", "Soft", "Normal", "Strong", "Very strong"}, {80, 90, 100, 110, 125}, "Distance between dark and bright.");
+    choose("gamma", "Dark areas (gamma)", {"Much darker", "Darker", "Normal", "Brighter", "Much brighter", "Brightest"}, {70, 85, 100, 115, 130, 160}, "Lifts dark areas without making bright ones glare.");
+    choose("saturation", "Color strength", {"Black and white", "Pale", "Slightly pale", "Normal", "Strong", "Very strong"}, {0, 60, 80, 100, 120, 150}, "How colorful the picture is.");
+    choose("warmth", "Color temperature", {"Cold", "Cool", "Normal", "Warm", "Very warm"}, {-60, -30, 0, 30, 60}, "Bluer or warmer light.");
     heading("Film look");
-    slider("vignette", "Dark corners", 0, 100, 5, "%", "Darkens the picture towards its corners.", "Off");
-    slider("grain", "Film grain", 0, 100, 5, "%", "Fine moving noise, like on film.", "Off");
+    amount("vignette", "Dark corners", "Darkens the picture towards its corners.");
+    amount("grain", "Film grain", "Fine moving noise, like on film.");
     next_column();
     heading("Example");
     float h = cur.w * H / W;
@@ -674,7 +692,7 @@ static void page_picture() {
     if (row_button("Reset colors", x)) defaults([](const S& k) { return k == "brightness" || k == "contrast" || k == "gamma" || k == "saturation" || k == "warmth" || k == "vignette" || k == "grain"; });
     cur.y += 48;
     heading("Sound");
-    slider("volume", "Game volume", 0, 100, 1, "%", "Only the volume inside the game.");
+    choose("volume", "Game volume", {"Off", "Very quiet", "Quiet", "Half", "Loud", "Full"}, {0, 10, 25, 50, 75, 100}, "Only the volume inside the game.");
     end_columns();
 }
 static void page_crosshair() {
@@ -698,7 +716,7 @@ static void page_crosshair() {
     cur.y = h + 14;
     columns();
     heading("Size and color");
-    slider("cross_size", "Size", 50, 200, 5, "%", "Size of the crosshair in the game.");
+    choose("cross_size", "Size", {"Very small", "Small", "Normal", "Large", "Very large", "Huge"}, {50, 75, 100, 125, 150, 200}, "Size of the crosshair in the game.");
     check("cross_tint", "Use chosen color", "When off, the game decides (red).");
     float x = cur.x, c = std::min(40.0f, (cur.w - 6 * 8) / 7);
     for (int i = 0; i < 7; i++, x += c + 8) {
@@ -922,6 +940,7 @@ static void open_page(int p) {
     g_page = p;
     g_scroll = g_scroll_goal = 0;
     g_waiting.clear();
+    g_list.id.clear();
     if (p == 5) list_patches();
     if (p == 6) list_saves();
     if (p == 7) g_tools = find_tools(g_dir);
@@ -1046,7 +1065,7 @@ static void scene() {
     g_spots.clear();
     g_adjust.clear();
     float slide = ease("slide", g_page >= 0 ? 1.0f : 0.0f, 11);
-    g_off = !g_asked.empty();
+    g_off = !g_asked.empty() || !g_list.id.empty();
     backdrop(W, H, slide);
     static const int ORDER[PAGE_N] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     if (!compact) {
@@ -1080,6 +1099,7 @@ static void scene() {
              (val("fullscreen") ? "full screen" : std::to_string(val("width")) + " × " + std::to_string(val("height"))), {20, H - 32, W - 40, 24}, 14, fade(DIM, 1 - slide), compact ? CENTER : RIGHT);
     }
     g_off = false;
+    if (!g_list.id.empty() && g_asked.empty()) { g_spots.clear(); draw_list(W, H); }
     if (!g_asked.empty()) {  // a question or message on top of everything
         Question q = g_asked.front();
         g_spots.clear();
@@ -1104,6 +1124,7 @@ static void scene() {
 static void steer() {
     int k = in.key;
     if (!k) return;
+    if (k == VK_ESCAPE && !g_list.id.empty()) return;  // closes the list
     if (k == VK_ESCAPE && g_asked.empty()) { if (g_page >= 0) { S to = S("nav ") + PAGES[g_page].name; open_page(-1); g_focus = to; } return; }
     if (k != VK_TAB && k != VK_UP && k != VK_DOWN && k != VK_LEFT && k != VK_RIGHT) return;
     const std::vector<Spot>& l = g_last_spots;
@@ -1246,7 +1267,7 @@ static int headless(const std::vector<std::wstring>& a) {  // --install [DUMP] [
     fflush(stdout);
     return 1;
 }
-static int shoot(const std::vector<std::wstring>& a) {  // --shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL]]: a picture for the tests; page -1 is the menu, -2 a question
+static int shoot(const std::vector<std::wstring>& a) {  // --shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]: a picture for the tests; page -1 is the menu, -2 a question
     g_still = true;
     int page = _wtoi(a[2].c_str());
     g_w = _wtoi(a[3].c_str());
@@ -1255,7 +1276,8 @@ static int shoot(const std::vector<std::wstring>& a) {  // --shot FILE.png PAGE 
     if (page >= 0) open_page(page);
     if (page == -2) g_asked.push_back({"Replace the current saves with the backup 2026-12-30 21.00.00? The current saves are backed up first.", "Restore", [] {}});
     if (a.size() > 6) { in.x = (float)_wtof(a[5].c_str()); in.y = (float)_wtof(a[6].c_str()); }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
+        if (a.size() > 8) { in.hit = i == 1; in.up = i == 2; }
         if (a.size() > 7) g_scroll_goal = (float)_wtof(a[7].c_str());
         if (!draw_begin_offscreen(g_w, g_h)) return 1;
         scene();

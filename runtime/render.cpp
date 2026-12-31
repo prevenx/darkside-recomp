@@ -593,6 +593,7 @@ static int light_size() {  // how many of the picture's points one of the added 
     static const int by[4][7] = {{1, 1, 2, 3, 4, 5, 6}, {1, 1, 2, 2, 3, 3, 4}, {1, 1, 1, 2, 2, 2, 3}, {1, 1, 1, 1, 1, 1, 1}};
     return by[g_set.fx_res][S];
 }
+static float film_zoom(const Frame& f) { return f.film && g_set.film_fill ? fminf(fmaxf(ex, ey), 1.4f) : 1; }  // not more, or too much would be cut off
 static void replay(Frame& f, float alpha, bool first) {
     if (g_12.on) fg_begin();
     use_large(false);
@@ -644,7 +645,7 @@ static void replay(Frame& f, float alpha, bool first) {
     bool lighting = fx_wanted() && f.fx_at >= 0;
     if (lighting) { float none[4] = {}; ctx->ClearRenderTargetView(normals.rtv, none); }
     int targets = 0;
-    float ax = f.aim[0], ay = f.aim[1];
+    float ax = f.aim[2], ay = f.aim[3];
     if (!getenv("DC_AUTO") && GetForegroundWindow() == g_window) pointer_now(ax, ay);
     v = {1, 0, 0, 0, {1 / ex, 1 / ey}, {(ax - f.aim[0]) / ex, v.offset[1] - (ay - f.aim[1]) * f.pic_h / EFB_H / ey}};  // the crosshair does not wait for the game
     upload(cb_view[2], &v, sizeof v);
@@ -692,10 +693,18 @@ static void replay(Frame& f, float alpha, bool first) {
             if (d.kind == K_WORLD || d.kind == K_FULL || d.cross) { vp.Width = (float)efb.w; vp.Height = (float)efb.h; sx = fx; sy = fy; }
             else if (d.kind == K_HUD) {
                 float k = f.menu || !d.flat ? 0 : g_set.hud / 100.0f;
+                if (d.side[0] == 3) k = 0;
                 sx = fx + k * fx * d.side[0];
                 sy = fy + k * fy * d.side[1];
+                if (f.menu && !f.boxed) { sx += d.mid[0] * (ex - 1); sy += d.mid[1] * (ey - 1); }  // the menu spreads out, its parts keep their shape
                 if (d.side[0] == 2) { vp.Width *= ex; sx = 0; }  // a bar across the whole width keeps reaching both sides
                 if (d.side[1] == 2) { vp.Height *= ey; sy = 0; }
+                if (d.side[0] == 3) {
+                    float z = film_zoom(f);
+                    vp.Width *= z; vp.Height *= z;
+                    sx = fx - (z - 1) * EFB_W / 2;
+                    sy = fy - (z - 1) * f.pic_h / 2;
+                }
                 vp.TopLeftX = sx * S;
                 vp.TopLeftY = sy * S;
             }
@@ -810,8 +819,8 @@ static void draw_window(Frame& f, ID3D11RenderTargetView* to, ID3D11ShaderResour
     q.look[1] = g_set.grain / 100.0f;
     q.look[2] = g_set.warmth / 100.0f;
     q.look[3] = g_pictures % 256 + 1.0f;
-    q.wide[0] = f.menu ? ex : 1;
-    q.wide[1] = f.menu ? ey : 1;
+    q.wide[0] = f.boxed ? fmaxf(1, ex / film_zoom(f)) : 1;
+    q.wide[1] = f.boxed ? fmaxf(1, ey / film_zoom(f)) : 1;
     q.wide[2] = hdr ? g_set.hdr_white / 80.0f : 0;
     q.wide[3] = fmaxf(1, (float)g_set.hdr_peak / g_set.hdr_white);
     ctx->OMSetBlendState(0, 0, 0xFFFFFFFF);

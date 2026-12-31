@@ -69,6 +69,10 @@ The game logic always runs at the speed of the Wii. Pictures in between are calc
 
 Matching the objects of two frames and sorting triangles for ray tracing can take 20 ms. This runs in `seal_thread()` in `runtime/gx.cpp`, so the game does not wait for it.
 
+## Wide menus
+
+`group_hud()` in `runtime/gx.cpp` decides what happens to each flat drawing. `wide_art()` lists the backgrounds, frames and scan lines by the hash of their picture; these are stretched. Everything else forms groups of parts that touch, and each group moves away from the middle without changing its shape. The game still tests the old places, so `pointer_to_game()` moves the pointer back by as much as the part under it was moved. Films are recognised by their 640 wide pictures, stills by 853. The marks and the flash of a shot and the trail of the laser belong to the crosshair (`d.cross = 5`) and are not moved as a group.
+
 ## Upscaling and frame generation
 
 `runtime/upscale.cpp` loads the libraries from `upscalers\` when the game starts. It declares the few structures it needs itself, so no SDK is needed to build. A missing or unsupported library is written to the log and the game runs on without it.
@@ -116,7 +120,7 @@ Only data can be changed this way. A change to game code belongs in `tools/hooks
 | `--install [DUMP] [--key FILE]` | Installation without a window; without a dump it only builds again |
 | `--translate MAIN.DOL FOLDER` | Writes only the translated C++ |
 | `--extract DUMP FOLDER KEYFILE` | Extracts only the data |
-| `--shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL]]` | Saves a picture of a launcher page; page -1 is the menu |
+| `--shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL [click]]]` | Saves a picture of a launcher page; page -1 is the menu |
 
 ## Environment variables for debugging
 

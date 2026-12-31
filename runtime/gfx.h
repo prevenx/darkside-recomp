@@ -64,7 +64,9 @@ struct Draw {
     ID3D11RasterizerState* raster;
     s32 scissor[4];      // EFB pixels
     float box[4];        // EFB pixels, for flat drawings
-    s8 side[2];          // interface: which edge its group belongs to, -1 left or top, 0 middle, 1 right or bottom, 2 from edge to edge
+    s8 side[2];          // interface: which edge its group belongs to, -1 left or top, 0 middle, 1 right or bottom, 2 from edge to edge, 3 a film
+    float mid[2];        // interface of a menu: middle of its group, from the middle of the picture
+    u8 art;              // see wide_art()
     u64 tex_id;          // content of the first textures
     Kind kind;
     u8 cross;            // crosshair part
@@ -74,6 +76,7 @@ struct Draw {
     u8 shadow_gen;       // texture coordinate that lays the game's shadow picture over it, or 255
     u32 mean;            // average colour of its first texture
     int old;             // the same drawing in the previous frame, or -1
+    int button;          // for the words below a button to point at: that button's drawing, otherwise -1
 };
 struct CopyOp {
     s32 x, y, w, h;
@@ -104,7 +107,9 @@ struct Frame {
     CopyRef out;                  // the finished picture
     u32 id = 0, pic_h = 456;
     float cam[3][4];              // view space of the previous frame -> this frame
-    bool menu = false;            // no 3D scene: keeps the console's shape
+    bool menu = false;            // no 3D scene
+    bool boxed = false;           // a film or a still: keeps the console's shape
+    bool film = false;
     bool cut = true;              // nothing to move from: first frame or a change of camera
     // for the added lighting, see fx.cpp; all in this frame's view space
     int fx_at = -1;               // number of the operation it comes before, -1 = none
@@ -115,7 +120,7 @@ struct Frame {
     std::vector<float> eye_old;   // where the vertices were in the previous frame's view space
     std::vector<float> nodes, tris, prevs;
     u32 leaves[2] = {0, 0}, node1 = 0, tri1 = 0;
-    float aim[2] = {0, 0};        // pointer position the game used
+    float aim[4] = {};            // pointer position the game used, and where the player really pointed
     double came = 0;              // when it was ready to be drawn
     // drawing side
     bool ready = false;

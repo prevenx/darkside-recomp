@@ -41,7 +41,7 @@ This is **not part of the current version yet**:
 </p>
 
 - Choose your dump or drop it onto the window; the launcher extracts, translates, compiles and tests the game.
-- Four graphics presets (Low, Medium, High, Ultra), and every option can be changed on its own.
+- Four graphics presets (Low, Medium, High, Ultra), and every option can be changed on its own, from lists with plain names.
 - Previews show the screen shape, the colors and the crosshair before you start the game.
 - Works with mouse or keyboard, in a window or in full screen.
 - Save backups, data patches, a safe mode and a report for bug reports.
@@ -54,6 +54,8 @@ The game shows the keys and mouse buttons you really press, in the menus and dur
   <img src="docs/prompts-ingame.png" width="80%" alt="Prompts in the game: arrow keys select, mouse or Shift OK, Tab or C Back, right click to go left or right, key 1 to enter the game">
 </p>
 
+When the Wii version asks you to shake the remote, you see the reload key with shaking marks on both sides: press it instead.
+
 Change a key in the launcher and the prompts change with it. Above are the default keys, below an example with other keys:
 
 <p align="center">
@@ -65,7 +67,8 @@ Change a key in the launcher and the prompts change with it. Above are the defau
 - Wider screens show more of the scene at the sides, and taller screens show more above and below. Nothing is stretched.
 - **Match window** fits any monitor.
 - The HUD can stay in the middle or move to the edges of the screen.
-- Menus and films keep their shape; the space beside them shows their edge, dark and blurred.
+- Menus fill the whole screen: the background and frames grow with it, buttons and writing keep their shape and spread out.
+- Films fill the screen too and lose a little at the edges. With **Films: Original shape** they are shown whole, with dark, blurred sides.
 
 ### Ray tracing and lighting
 

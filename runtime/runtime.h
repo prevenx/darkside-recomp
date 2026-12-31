@@ -34,6 +34,7 @@ struct Settings {
     int relief, gloss;                       // depth and shine of surfaces, percent
     int fx_res;                              // size of that lighting: 0 rough to 3 as fine as the picture
     int tex_bias;                            // -2 soft to 2 very sharp textures
+    int film_fill;                           // films fill a wide or tall screen, cut a little at the edges
     int vignette, grain, warmth;             // dark corners and film grain in percent; -100 cold to 100 warm
     int tex_hd, tex_dump;                    // enlarge textures or take them from textures/hd; write the originals to textures/original
     int fps;     // pictures per second at most; 0 = the game's own 30 or 60
@@ -87,7 +88,8 @@ struct Input { u32 buttons; float x, y, stick_x, stick_y; bool shake; };  // but
 Input input_state();
 void hd_init(const std::string& dir);
 extern std::string g_root;  // folder of the exe
-extern float g_aim[2];  // pointer position the game was given last, -1..1 over the picture
+extern float g_aim[4];  // pointer position the game was given last, -1..1 over the picture; then the player's own
+void pointer_to_game(float& x, float& y);  // see gx.cpp
 bool pointer_now(float& x, float& y);
 extern float g_shape[2];  // how much wider and taller the picture is than the console's
 bool window_init();

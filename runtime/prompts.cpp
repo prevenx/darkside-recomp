@@ -74,7 +74,8 @@ void prompt_text(std::vector<u8>& file) {
 
 // ---------------------------------------------------------------- pictures
 // Pictures with button art, by hash_bytes() of their data as the game loads it: the American disc's layout/*_us, _fu, _su and
-// sysres/font*/utf8_E, F, S. Then boxes in its pixels: button, x, y, width, height, size of the drawing. D is the direction pad, S the stick.
+// sysres/font*/utf8_E, F, S. Then boxes in its pixels: button, x, y, width, height, size of the drawing. D is the direction pad, S the stick,
+// W a remote to be waved: gx.cpp makes room for the square picture that replaces it.
 static const struct { u64 hash; const char* boxes; } ART[] = {
     {0xA933055AADC01679ULL, "- 0 0 25 27 23"},  // -_back
     {0xD696CE549EA44529ULL, "A 1 0 25 27 24 B 27 0 25 27 24"},  // ab_decision
@@ -87,9 +88,9 @@ static const struct { u64 hash; const char* boxes; } ART[] = {
     {0x5212D3718B51B41DULL, "A 0 0 79 120 62 B 110 0 130 120 66"},  // ABbutton
     {0xA3B328E78CCB180CULL, "A 0 0 120 120 68"},  // Abutton
     {0xAAF3EFA9A5EB9E03ULL, "B 0 0 120 120 76"},  // Bbutton
-    {0xA079361282BA2DFDULL, "R 0 0 56 122 54"},  // cont
+    {0xA079361282BA2DFDULL, "W 0 0 56 122 54"},  // cont
     {0x952B793801D3870FULL, "B 0 0 120 120 66 Z 144 0 96 120 62"},  // CZbutton
-    {0x00AA3C5C767273C6ULL, "R 0 0 56 122 54"},  // nunchaku
+    {0x00AA3C5C767273C6ULL, "W 0 0 56 122 54"},  // nunchaku
     {0xFC9113750B86C20EULL, "Z 0 0 120 120 72"},  // Zbutton
     {0x93DCBE43E4E8D8C2ULL, "1 0 0 26 27 25"},  // button_1
     {0xAFF2BCBAF89E77F3ULL, "A 0 0 26 27 25"},  // button_A
@@ -223,13 +224,31 @@ static void draw_key(Canvas& c, int key, float cx, float cy, float s, float room
     for (int y = 0; y < l.h; y++) for (int x = 0; x < l.w; x++) c.dot((int)(cx - l.w / 2.0f + 0.5f) + x, (int)(cy - l.h / 2.0f + 0.5f) + y, INKY, l.a[y * l.w + x] / 255.0f);
 }
 
+// "Wave it!": the key that does it, with marks of shaking on both sides.
+static void draw_wave(Canvas& c, float cx, float cy, float s) {
+    draw_key(c, key_of('R'), cx, cy, s * 0.5f, s * 0.56f);
+    for (int side = -1; side <= 1; side += 2)
+        for (int ring = 0; ring < 2; ring++) {
+            float r = s * (0.335f + ring * 0.095f), thick = s * 0.024f, half = ring ? 0.62f : 0.5f;  // a piece of a circle around the key, with round ends
+            auto arc = [&](float x, float y) {
+                float a = atan2f(y, x * side);
+                a = a > half ? half : a < -half ? -half : a;
+                return hypotf(x - side * r * cosf(a), y - r * sinf(a)) - thick;
+            };
+            c.shape(cx, cy, s / 2, s / 2, EDGE, [&](float x, float y) { return arc(x, y) - s * 0.014f; });
+            c.shape(cx, cy, s / 2, s / 2, PRESS, arc);
+        }
+}
+
 // The picture with keys in place of Wii buttons, four times as large, or null if it has none.
 ID3D11ShaderResourceView* prompt_art(u64 hash, u32 w, u32 h, u32 format, const std::vector<u32>& in) {
     const char* p = 0;
     for (auto& a : ART) if (a.hash == hash) p = a.boxes;
     if (!p) return 0;
-    std::vector<u32> px = hd_enlarge(hd_enlarge(in, w, h), w * 2, h * 2);
-    Canvas c = {px, (int)w * 4, (int)h * 4, format <= 3};
+    bool wave = *p == 'W';
+    std::vector<u32> px = wave ? std::vector<u32>(512 * 512) : hd_enlarge(hd_enlarge(in, w, h), w * 2, h * 2);
+    Canvas c = {px, wave ? 512 : (int)w * 4, wave ? 512 : (int)h * 4, format <= 3};
+    if (wave) { draw_wave(c, 256, 256, 500); p = ""; }
     char what;
     int x, y, bw, bh, size, used;
     for (; sscanf(p, " %c %d %d %d %d %d%n", &what, &x, &y, &bw, &bh, &size, &used) == 6; p += used) {
@@ -240,8 +259,8 @@ ID3D11ShaderResourceView* prompt_art(u64 hash, u32 w, u32 h, u32 format, const s
             for (int i = 0; i < 4; i++) draw_key(c, key_of(four[i]), cx + (i ? (i - 2) * k : 0), cy + (i ? k / 2 : -k / 2), k, k);
         } else draw_key(c, key_of(what), cx, cy, s, bw * 4.0f - 4);
     }
-    D3D11_TEXTURE2D_DESC d = {w * 4, h * 4, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE};
-    D3D11_SUBRESOURCE_DATA sub = {px.data(), w * 16};
+    D3D11_TEXTURE2D_DESC d = {(UINT)c.w, (UINT)c.h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE};
+    D3D11_SUBRESOURCE_DATA sub = {px.data(), (UINT)c.w * 4};
     ID3D11Texture2D* t;
     ID3D11ShaderResourceView* v;
     HR(dev->CreateTexture2D(&d, &sub, &t));

@@ -215,6 +215,60 @@ static void decode(const u8* s, u32 f, u32 w, u32 h, const u8* tl, u32 tlf, u32*
 
 static u32 tex_reg(u32 base, u32 i) { return bp[base + (i & 3) + (i & 4 ? 0x20 : 0)]; }
 
+// Pictures of the menus that may be drawn wider: 1 backgrounds, frames and scan lines; 2 a button that the player points at; 3 a part that always moves alone;
+// 4 the HOME menu's hand; 5 a remote to be waved.
+static u8 g_art;  // the most special one bound now
+static u8 wide_art(u64 hash) {
+    static const std::unordered_map<u64, u8> ART = {
+        {0x33E7987CB6FDAD12ULL, 1},  // BG, archives
+        {0xBFE9A70DFE7D6380ULL, 1},  // cl_flame_03, archives
+        {0x5BF527F65A1680AEULL, 1},  // cl_flame_04, archives
+        {0x822EEC1B167B781FULL, 1},  // cl_flame_05, archives
+        {0x2CB719BC4D5E5F21ULL, 1},  // cl_flame_06, archives
+        {0x72E53F6143C3C2BFULL, 1},  // cl_flame_08, archives
+        {0xF6FC430BFCD7F618ULL, 1},  // maku, archives
+        {0x092A8968BE21BF3AULL, 1},  // scanline, archives
+        {0xA84E56DC19E31B5DULL, 1},  // BG2, attachItem
+        {0x17F8011EA1D36F15ULL, 3},  // back_off, archives
+        {0x9E70EB3182636EEEULL, 3},  // back_on, archives
+        {0x7B702BBCAF05768AULL, 3},  // back_off, archives
+        {0xF1BE582A1AAC5C59ULL, 3},  // back_on, archives
+        {0xA1272447017A9DCDULL, 4},  // defcursor_final64_a
+        {0xCAC9407D8C86C533ULL, 4},  // defcursor_final64_b
+        {0x3FDC54AF8561FA5DULL, 4},  // defcursor_final64_c
+        {0xAB9F212F6BCBB7A4ULL, 4},  // defcursor_final_p0
+        {0xB3193A1B1EA044AEULL, 4},  // defcursor_final_p1
+        {0x3E54A62045DBB0B6ULL, 4},  // defcursor_final_p2
+        {0x9F874A0C95664A0AULL, 4},  // defcursor_final_p3
+        {0xE8D0D991B556A040ULL, 4},  // defcursor_final_p4
+        {0xBFD328BC4D23CD11ULL, 4},  // defcursor_sd_a
+        {0x063E971CCDB4AD94ULL, 4},  // defcursor_sd_b
+        {0xD336FED3229C684EULL, 4},  // defcursor_sd_c
+        {0xA079361282BA2DFDULL, 5},  // cont, cockpit
+        {0x00AA3C5C767273C6ULL, 5},  // nunchaku, cockpit
+        {0x5212D3718B51B41DULL, 2},  // ABbutton, cockpit
+        {0xA3B328E78CCB180CULL, 2},  // Abutton, cockpit
+        {0xB2D2F84556598761ULL, 1},  // BG, cockpit
+        {0x3677ADD9EC5B0031ULL, 1},  // maku02, cockpit
+        {0x48B228AD4099BC32ULL, 1},  // pause_flame_01_a, cockpit
+        {0x18596FD232886FB4ULL, 1},  // pause_flame_01_b, cockpit
+        {0x8D96647E19AC5863ULL, 1},  // blackback, commonDialog
+        {0xE19D35B2AC6DFD05ULL, 1},  // pause_flame_02_a, commonDialog
+        {0x7C5F5E46F14B2F97ULL, 1},  // pause_flame_02_c, commonDialog
+        {0xF604734562F615B1ULL, 1},  // cl_flame_08, resultGetItem
+        {0xB9926191A096F185ULL, 1},  // cl_flame_03, saveload
+        {0xC9DE06DA2CD91843ULL, 1},  // cl_flame_04, saveload
+        {0x0894079312F113D5ULL, 1},  // cl_flame_05, saveload
+        {0xAD5A39D064B08A18ULL, 1},  // cl_flame_06, saveload
+        {0x1539F456F56B097BULL, 1},  // maku03, stageSelectInfo
+        {0xF73FE0414825805CULL, 1},  // back, title
+        {0xBF26D2849BC71EECULL, 1},  // BG, title
+        {0x82FD07C70D0C2FF4ULL, 1},  // moya_smoke, title
+    };
+    auto a = ART.find(hash);
+    return a == ART.end() ? 0 : a->second;
+}
+
 // The game's crosshair art, by content: 1 ring, 2 ticks, 3 both in one, 4 shadow drawn below 3, 0 anything else.
 static ID3D11ShaderResourceView* g_cross_srv[5];
 static int g_cross;  // the texture bound to unit 0 is a crosshair part
@@ -281,6 +335,7 @@ static ID3D11ShaderResourceView* texture(u32 i, float* dim, Copy*& copy, u64& id
     auto pick = [&]() {
         id = t.hash;
         g_mean = t.mean;
+        if (u8 a = wide_art(t.hash)) g_art = a;
         int part = i == 0 ? cross_part(f, w, h, t.hash) : 0;
         if (g_cross_new) {
             char name[64];
@@ -511,6 +566,14 @@ static void scale_crosshair() {
             for (int i = 0; i < 4; i++) cur->v[q + i].pos[a] = mid + (cur->v[q + i].pos[a] - mid) * g_set.cross_size / 100;
         }
 }
+// The key for waving is a square picture on the tall, narrow place of a remote: wider and higher, and raised a little so that the words stay below it.
+static void grow_wave() {
+    for (size_t q = batch_v; q + 4 <= cur->v.size(); q += 4) {
+        float x = 0, low = 1e9f, top = -1e9f;
+        for (int i = 0; i < 4; i++) { const float* p = cur->v[q + i].pos; x += p[0] / 4; low = fminf(low, p[1]); top = fmaxf(top, p[1]); }
+        for (int i = 0; i < 4; i++) { float* p = cur->v[q + i].pos; p[0] = x + (p[0] - x) * 1.72f; p[1] = low + (p[1] - low) * 1.35f + (top - low) * 0.15f; }
+    }
+}
 
 static float dot4(const float* m, const float* p) { return m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3]; }
 
@@ -558,7 +621,7 @@ static void flush() {
     static Draw d;  // state carries over from the last drawing
     if (state_dirty) { bind_state(d); state_dirty = false; }
     if (tex_dirty) {
-        g_cross = 0;
+        g_cross = g_art = 0;
         memset(d.srv, 0, sizeof d.srv);
         memset(d.smp, 0, sizeof d.smp);
         memset(d.copy, 0, sizeof d.copy);
@@ -589,6 +652,7 @@ static void flush() {
         ps_dirty = true;
     }
     if (g_cross && g_set.cross_size != 100) scale_crosshair();
+    if (g_art == 5) grow_wave();
     if (xf_dirty) { cur->vs.emplace_back(); fill_vs(cur->vs.back()); xf_dirty = false; }
     if (ps_dirty) { ps = pixel_shader(); cur->ps.emplace_back(); fill_ps(cur->ps.back(), dim); ps_dirty = false; }
     d.v0 = batch_v; d.nv = nv; d.i0 = batch_i; d.ni = ni;
@@ -596,11 +660,13 @@ static void flush() {
     d.vs = (int)cur->vs.size() - 1;
     d.ps = (int)cur->ps.size() - 1;
     d.shader = ps;
-    d.cross = (u8)g_cross;
+    d.cross = g_art == 4 ? 5 : (u8)g_cross;  // the hand of the HOME menu follows the mouse in the same way
+    d.art = g_art;
     d.cutout = (bp[0xF3] >> 16 & 0x3F) != 0x3F;
     d.moving = false;
-    d.old = -1;
+    d.old = d.button = -1;
     d.side[0] = d.side[1] = 0;
+    d.mid[0] = d.mid[1] = 0;
     classify(d);
     cur->ops.push_back({false, (u32)cur->draws.size()});
     cur->draws.push_back(d);
@@ -675,41 +741,93 @@ static void efb_copy(u32 v) {
 }
 
 // ---------------------------------------------------------------- interface
+// The game tests its own places for the parts of a menu, so the pointer has to go back by as much as the part under it was moved.
+struct Moved { float b[4], mid[2]; };
+static std::mutex g_moved_lock;
+static std::vector<Moved> g_moved;
+static bool g_spread;      // a menu is drawn wider than the game knows
+static float g_spread_h;
+void pointer_to_game(float& x, float& y) {
+    std::lock_guard<std::mutex> lk(g_moved_lock);
+    if (!g_spread) return;
+    float p[2] = {x * EFB_W / 2, y * g_spread_h / 2}, best = 1e9f, by[2] = {p[0] - p[0] / g_shape[0], p[1] - p[1] / g_shape[1]};
+    for (const Moved& m : g_moved) {
+        float to[2] = {m.mid[0] * (g_shape[0] - 1), m.mid[1] * (g_shape[1] - 1)}, size = (m.b[2] - m.b[0]) * (m.b[3] - m.b[1]);
+        bool on = size < best;
+        for (int a = 0; a < 2; a++) { float half = a ? g_spread_h / 2 : EFB_W / 2; on &= p[a] >= m.b[a] - half + to[a] && p[a] <= m.b[a + 2] - half + to[a]; }
+        if (on) { best = size; by[0] = to[0]; by[1] = to[1]; }
+    }
+    x = (p[0] - by[0]) * 2 / EFB_W;
+    y = (p[1] - by[1]) * 2 / g_spread_h;
+}
 // Pieces of the interface that touch, such as the parts of a line of text, form a group and move to an edge together.
 static void group_hud(Frame& f) {
-    struct Group { float b[4]; };
+    struct Group { float b[4]; bool stay, alone; };  // stay: the player points at it, and the game knows only its own place for it
     static std::vector<Group> g;
     static std::vector<int> hud;
+    static std::vector<u8> prompt;  // for each entry of hud: a button to point at, or its words
+    std::vector<int> buttons;
+    bool words = false;
+    prompt.clear();
     g.clear();
     hud.clear();
     u32 world = 0;
     for (const Draw& d : f.draws) if (d.kind == K_WORLD && d.zwrite) world += d.ni;
     f.menu = world < 12000;
-    if (f.menu) {
+    f.boxed = f.film = false;
+    if (f.menu)
         for (Draw& d : f.draws) {
             bool screen = false;  // passes that work on a picture of the whole screen still have to cover it
             for (Copy* k : d.copy) screen |= k && k->wide;
-            if (d.kind == K_WORLD || (d.kind == K_FULL && !screen)) d.kind = K_HUD;
+            if (d.kind == K_FULL && !screen) { d.kind = K_HUD; d.side[0] = d.side[1] = 2; }
+            else if (d.kind == K_HUD && d.art == 1) d.side[0] = d.side[1] = 2;
+            else if (d.kind == K_HUD && d.box[0] <= 2 && d.box[1] <= 2 && d.box[2] >= EFB_W - 2 && d.box[3] >= 440) {
+                float w = 1 / f.ps[d.ps].dim[0][0];
+                if (d.srv[0] && w >= 600) f.boxed = true;  // a film, a logo, a warning
+                else d.side[0] = d.side[1] = 2;
+                if (f.boxed && fabsf(w - 640) < 1) { d.side[0] = d.side[1] = 3; f.film = true; }  // stills are 853 wide
+            }
         }
-        return;
+    for (size_t i = 0; i < f.draws.size(); i++) {  // the marks and the flash of a shot are drawn right before and after the crosshair, on the same spot; the trail of the laser before it
+        const Draw& c = f.draws[i];
+        if (!c.cross || c.cross == 5) continue;
+        for (size_t k = i > 2 ? i - 2 : 0; k <= i + 2 && k < f.draws.size(); k++) {
+            Draw& d = f.draws[k];
+            if (d.cross || d.kind != K_HUD || !d.flat) continue;
+            if (d.nv > 24 ? k < i : fabsf(d.box[0] + d.box[2] - c.box[0] - c.box[2]) < 6 && fabsf(d.box[1] + d.box[3] - c.box[1] - c.box[3]) < 6) d.cross = 5;
+        }
     }
     for (size_t i = 0; i < f.draws.size(); i++) {
         const Draw& d = f.draws[i];
-        if (d.kind != K_HUD || d.cross || !d.flat) continue;
-        if (d.nv > 24 && i + 1 < f.draws.size() && f.draws[i + 1].cross) continue;  // the trail of the laser stays with the crosshair
+        if (d.kind != K_HUD || d.cross || !d.flat || d.side[0]) continue;
         bool across = d.box[0] <= 2 && d.box[2] >= EFB_W - 2, down = d.box[1] <= 2 && d.box[3] >= f.pic_h - 2;
+        if (f.menu && across && down) continue;  // a still keeps its shape
         if (across || down) {  // a bar at the top or bottom, or along a side
             f.draws[i].side[0] = across ? 2 : d.box[0] + d.box[2] < EFB_W * 0.72f ? -1 : d.box[0] + d.box[2] > EFB_W * 1.28f;
             f.draws[i].side[1] = down ? 2 : d.box[1] + d.box[3] < f.pic_h * 0.72f ? -1 : d.box[1] + d.box[3] > f.pic_h * 1.28f;
+            if (f.menu) f.draws[i].mid[1] = down ? 0 : (d.box[1] + d.box[3] - f.pic_h) / 2;
             continue;
         }
         hud.push_back((int)i);
         Group n;
         memcpy(n.b, d.box, sizeof n.b);
+        // The words are drawn after the buttons, below them. Whatever comes next, such as the health, only passes by.
+        if (d.art == 2) { buttons.push_back((int)i); words = true; }
+        else if (words) {
+            words = false;
+            float near_ = 240;
+            for (int k : buttons) {
+                const float* o = f.draws[k].box, off = fabsf(d.box[0] + d.box[2] - o[0] - o[2]);
+                if (d.box[1] > o[3] - 12 && d.box[3] < o[3] + 80 && off < near_) { words = true; near_ = off; if (!f.menu) f.draws[i].button = k; }
+            }
+        }
+        n.stay = d.art == 2 || words;
+        prompt.push_back(n.stay);
+        n.alone = d.art == 3;
         for (size_t k = 0; k < g.size();) {
             const float* o = g[k].b;
-            if (n.b[0] - 14 < o[2] && o[0] - 14 < n.b[2] && n.b[1] - 6 < o[3] && o[1] - 6 < n.b[3]) {
-                n = {{fminf(n.b[0], o[0]), fminf(n.b[1], o[1]), fmaxf(n.b[2], o[2]), fmaxf(n.b[3], o[3])}};
+            if (n.alone == g[k].alone && (f.menu || n.stay == g[k].stay) && n.b[0] - 14 < o[2] && o[0] - 14 < n.b[2] && n.b[1] - 6 < o[3] && o[1] - 6 < n.b[3]) {
+                n = {{fminf(n.b[0], o[0]), fminf(n.b[1], o[1]), fmaxf(n.b[2], o[2]), fmaxf(n.b[3], o[3])}, n.stay || g[k].stay, n.alone};
                 g[k] = g.back();
                 g.pop_back();
                 k = 0;  // the grown group may touch others now
@@ -718,16 +836,23 @@ static void group_hud(Frame& f) {
         g.push_back(n);
     }
     auto side = [](float a, float b, float size) { float m = (a + b) / 2 / size; return (s8)(b - a > size * 0.6f ? 0 : m < 0.36f ? -1 : m > 0.64f ? 1 : 0); };
-    for (int i : hud) {
-        Draw& d = f.draws[i];
+    for (size_t h = 0; h < hud.size(); h++) {
+        Draw& d = f.draws[hud[h]];
         float x = (d.box[0] + d.box[2]) / 2, y = (d.box[1] + d.box[3]) / 2;
         for (const Group& k : g)
-            if (x >= k.b[0] && x <= k.b[2] && y >= k.b[1] && y <= k.b[3]) {
+            if (k.alone == (d.art == 3) && (f.menu || k.stay == (prompt[h] != 0)) && x >= k.b[0] && x <= k.b[2] && y >= k.b[1] && y <= k.b[3]) {
+                if (f.menu) { d.mid[0] = (k.b[0] + k.b[2] - EFB_W) / 2; d.mid[1] = (k.b[1] + k.b[3] - f.pic_h) / 2; break; }
+                if (k.stay) break;
                 d.side[0] = side(k.b[0], k.b[2], EFB_W);
                 d.side[1] = side(k.b[1], k.b[3], (float)f.pic_h);
                 break;
             }
     }
+    std::lock_guard<std::mutex> lk(g_moved_lock);
+    g_spread = f.menu && !f.boxed;
+    g_spread_h = (float)f.pic_h;
+    g_moved.clear();
+    if (g_spread) for (const Group& k : g) g_moved.push_back({{k.b[0], k.b[1], k.b[2], k.b[3]}, {(k.b[0] + k.b[2] - EFB_W) / 2, (k.b[1] + k.b[3] - f.pic_h) / 2}});
 }
 
 // ---------------------------------------------------------------- matching a frame with the one before
@@ -785,6 +910,12 @@ static void match(const Frame* a, Frame* b) {
             int best = -1;
             float best_d = 1e30f, p[3], q[3];
             bool world = !d.flat;
+            float by[2] = {0, 0};  // words go where their button goes: alone, small letters are lost in a fast turn
+            if (d.button >= 0) {
+                const Draw& n = b->draws[d.button];
+                if (n.old < 0) continue;
+                for (int i = 0; i < 2; i++) by[i] = n.box[i] + n.box[i + 2] - a->draws[n.old].box[i] - a->draws[n.old].box[i + 2];
+            }
             if (world) eye(*b, d, 0, p);
             for (int k : it->second) {
                 if (taken[k]) continue;
@@ -795,11 +926,11 @@ static void match(const Frame* a, Frame* b) {
                     for (int i = 0; i < 3; i++) r[i] = dot4(a->cam[i], q);
                     e = fminf(dist(p, q), dist(p, r));
                 }
-                else { const float* c = a->draws[k].box; e = hypotf(c[0] + c[2] - d.box[0] - d.box[2], c[1] + c[3] - d.box[1] - d.box[3]) / 2; }
+                else { const float* c = a->draws[k].box; e = hypotf(c[0] + c[2] + by[0] - d.box[0] - d.box[2], c[1] + c[3] + by[1] - d.box[1] - d.box[3]) / 2; }
                 if (e < best_d) { best_d = e; best = k; }
             }
             if (best < 0) continue;
-            bool ok = world ? best_d < 0.25f * fabsf(p[2]) + 0.05f * sqrtf(p[0] * p[0] + p[1] * p[1]) + 1e-3f : best_d < 80;
+            bool ok = world ? best_d < 0.25f * fabsf(p[2]) + 0.05f * sqrtf(p[0] * p[0] + p[1] * p[1]) + 1e-3f : best_d < (d.button >= 0 ? 10 : 80);
             if (world) (ok ? near_ : far_) += d.ni;
             if (!ok) { if (g_cap) logf("match %d: too far, %g at %g %g %g\n", (int)(&d - &b->draws[0]), best_d, p[0], p[1], p[2]); continue; }
             taken[best] = 1;
@@ -823,7 +954,8 @@ static void match(const Frame* a, Frame* b) {
             one_mtx &= vn[i].mtx == vn[0].mtx;
             for (int k = 0; k < 3; k++) { lo[k] = fminf(lo[k], vn[i].pos[k]); hi[k] = fmaxf(hi[k], vn[i].pos[k]); }
         }
-        if (!same && move > (d.flat ? 1.0f : 0.5f) * dist(lo, hi)) { if (g_cap) logf("match %d: vertices %g of %g\n", (int)(&d - &b->draws[0]), move, dist(lo, hi)); d.old = -1; continue; }  // other things under the same name, such as sparks
+        if (d.button >= 0 && b->draws[d.button].old < 0) { d.old = -1; continue; }
+        if (!same && d.button < 0 && move > (d.flat ? 1.0f : 0.5f) * dist(lo, hi)) { if (g_cap) logf("match %d: vertices %g of %g\n", (int)(&d - &b->draws[0]), move, dist(lo, hi)); d.old = -1; continue; }  // other things under the same name, such as sparks
         for (u32 i = 0; i < d.nv; i++) { memcpy(b->old[d.v0 + i].pos, vo[i].pos, 12); b->old[d.v0 + i].col = vo[i].col[0]; }
         if (same && one_mtx && !d.flat && d.kind == K_WORLD && d.nv > 2) {
             M34 n, p, pi;
@@ -1023,7 +1155,7 @@ static void log_frame(const Frame& f) {
         }
 }
 
-static float g_job_aim[2];
+static float g_job_aim[4];
 // Comparing a finished frame with the one before it and sorting its triangles for the ray tracing can take 20 ms. The game waits for
 // its drawing to be done, so this happens on a thread of its own; otherwise the game falls below 30 fps.
 static std::mutex g_seal_lock;
@@ -1174,7 +1306,7 @@ void gx_dump() {
 }
 // The GPU runs on its own thread, as the real one runs beside the CPU. The CPU thread hands over
 // copies of the FIFO contents; draw-done and token events travel back through pe_finish/pe_token.
-struct Job { std::vector<u8> bytes; float aim[2]; };
+struct Job { std::vector<u8> bytes; float aim[4]; };
 static std::mutex g_job_lock;
 static std::condition_variable g_job_new, g_job_taken;
 static std::deque<Job> g_jobs;
