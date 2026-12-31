@@ -47,6 +47,7 @@ DarksideRecomp/
 | `runtime/gx.cpp` | Records GPU commands as frames, recognises the HUD, matches objects between frames |
 | `runtime/gx_tev.cpp` | Material shaders |
 | `runtime/render.cpp` | Draws on its own thread, in between two game frames; opens DirectX 11 or, through D3D11On12, DirectX 12 |
+| `runtime/upscale.cpp`, `upscale.h` | FSR, XeSS and DLSS: loads the libraries, upscaling, frame generation |
 | `runtime/fx.cpp`, `fx_shaders.h`, `bvh.cpp` | Ambient occlusion, ray tracing, volumetric light |
 | `runtime/prompts.cpp` | Shows mouse and keys instead of Wii buttons, in the pictures and the English sentences |
 | `runtime/hdtex.cpp` | Texture enlargement, texture packs and texture export |
@@ -67,6 +68,15 @@ DarksideRecomp/
 The game logic always runs at the speed of the Wii. Pictures in between are calculated from the positions before and after, so a high frame rate does not speed anything up. The price is a delay of one game frame. The crosshair does not have this delay, because it is drawn from the latest mouse position.
 
 Matching the objects of two frames and sorting triangles for ray tracing can take 20 ms. This runs in `seal_thread()` in `runtime/gx.cpp`, so the game does not wait for it.
+
+## Upscaling and frame generation
+
+`runtime/upscale.cpp` loads the libraries from `upscalers\` when the game starts. It declares the few structures it needs itself, so no SDK is needed to build. A missing or unsupported library is written to the log and the game runs on without it.
+
+- Only in DirectX 12 mode: the D3D11 pictures are lent to D3D12 through D3D11On12.
+- `draw_motion()` in `render.cpp` writes the motion of every point, `enlarge()` calls the upscaler after the last drawing of the scene. The lighting comes before that; the HUD and effects over the whole screen come afterwards, in full size. The projection is shifted by less than a pixel each picture (Halton 2, 3).
+- With frame generation the library creates the swap chain. `draw_bare()` keeps a copy of the picture without the HUD.
+- DLSS was written from the Streamline documentation and never ran on an NVIDIA card.
 
 ## Texture packs
 
@@ -106,7 +116,7 @@ Only data can be changed this way. A change to game code belongs in `tools/hooks
 | `--install [DUMP] [--key FILE]` | Installation without a window; without a dump it only builds again |
 | `--translate MAIN.DOL FOLDER` | Writes only the translated C++ |
 | `--extract DUMP FOLDER KEYFILE` | Extracts only the data |
-| `--shot FILE.png PAGE WIDTH HEIGHT` | Saves a picture of a launcher page; page -1 is the menu |
+| `--shot FILE.png PAGE WIDTH HEIGHT [X Y [SCROLL]]` | Saves a picture of a launcher page; page -1 is the menu |
 
 ## Environment variables for debugging
 

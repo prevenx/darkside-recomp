@@ -1,5 +1,5 @@
 // Drawing side: owns the Direct3D context and the window. Replays recorded frames, moved smoothly between two game frames.
-#include "gfx.h"
+#include "upscale.h"
 #include "gx_shaders.h"
 #include <d3d11_1.h>
 #include <d3d11on12.h>
@@ -18,20 +18,13 @@ static ID3D11DeviceContext1* ctx1;
 static IDXGISwapChain* swap;
 static ID3D11RenderTargetView* back_rtv;
 static int back_w, back_h;
+float mip_bias;
+static int S = 2;             // internal resolution
+static float ex = 1, ey = 1;  // how much wider or taller the picture is than the console's
 
 // DirectX 12: everything is still drawn by the same DirectX 11 calls, which Windows' own D3D11On12 turns into DirectX 12 work.
 // Only the window is served directly: its pictures belong to the DirectX 12 queue and are lent to the DirectX 11 side one at a time.
-static struct {
-    ID3D12Device* dev;
-    ID3D12CommandQueue* queue;
-    ID3D12Fence* fence;
-    UINT64 passed;
-    ID3D11On12Device* on;
-    IDXGISwapChain3* swap;
-    ID3D11Resource* tex[3];
-    ID3D11RenderTargetView* rtv[3];
-    HANDLE idle, turn;  // the graphics card has finished; the window can take another picture
-} g_12;
+Twelve g_12;
 static bool hdr;  // the window takes light values beyond white
 
 // ---------------------------------------------------------------- Direct3D objects
@@ -118,7 +111,7 @@ static bool open_12() {
     D3D12_COMMAND_QUEUE_DESC q = {D3D12_COMMAND_LIST_TYPE_DIRECT};
     D3D_FEATURE_LEVEL want = D3D_FEATURE_LEVEL_11_0;
     if (create && bridge && SUCCEEDED(create(0, want, __uuidof(ID3D12Device), (void**)&g_12.dev)) &&
-        SUCCEEDED(g_12.dev->CreateCommandQueue(&q, __uuidof(ID3D12CommandQueue), (void**)&g_12.queue)) &&
+        (g_12.queue = up_queue(q)) &&
         SUCCEEDED(g_12.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void**)&g_12.fence)) &&
         SUCCEEDED(bridge(g_12.dev, 0, &want, 1, (IUnknown**)&g_12.queue, 1, 0, &dev, &ctx, 0)) &&
         SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11On12Device), (void**)&g_12.on))) {
@@ -131,15 +124,26 @@ static bool open_12() {
     ctx = 0;
     return false;
 }
+static int large_size();
 static bool open_device(DXGI_SWAP_CHAIN_DESC& sd) {
     if (g_set.api == 1) {
         IDXGIFactory* fa;
         if (open_12()) {
-            sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-            HR(CreateDXGIFactory1(__uuidof(IDXGIFactory), (void**)&fa));
-            HR(fa->CreateSwapChain(g_12.queue, &sd, &swap));
-            fa->Release();
             logf("graphics: DirectX 12\n");
+            if (g_set.framegen != UP_XESS && g_set.framegen != UP_DLSS) sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;  // those two keep their own time
+            HR(CreateDXGIFactory1(__uuidof(IDXGIFactory), (void**)&fa));
+            if (!g_set.framegen || !fg_open(sd, fa, &swap)) {
+                sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+                HR(fa->CreateSwapChain(g_12.queue, &sd, &swap));
+            }
+            g_12.flags = sd.Flags;
+            fa->Release();
+            if (g_set.upscale && up_open()) {
+                S = g_set.scale;
+                back_h = g_set.fullscreen ? GetSystemMetrics(SM_CYSCREEN) : g_set.height;
+                mip_bias -= log2f((float)large_size() / S);
+                back_h = 0;
+            }
             return true;
         }
         logf("DirectX 12 is not available, DirectX 11 is used\n");
@@ -153,6 +157,8 @@ static bool open_device(DXGI_SWAP_CHAIN_DESC& sd) {
     return true;
 }
 bool gx_init() {
+    mip_bias = g_set.tex_bias * -0.5f;
+    if (g_set.framegen && g_set.api == 1 && g_set.hdr) { logf("HDR is off: it does not go with generated pictures\n"); g_set.hdr = 0; }
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 3;
     sd.BufferDesc.Format = g_set.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -187,8 +193,10 @@ bool gx_init() {
     }
     if (g_12.on) {
         HR(swap->QueryInterface(__uuidof(IDXGISwapChain3), (void**)&g_12.swap));
-        HR(g_12.swap->SetMaximumFrameLatency(1));
-        g_12.turn = g_12.swap->GetFrameLatencyWaitableObject();
+        if (g_12.flags) {
+            HR(g_12.swap->SetMaximumFrameLatency(1));
+            g_12.turn = g_12.swap->GetFrameLatencyWaitableObject();
+        }
     }
     IDXGIDevice1* dx;
     if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void**)&dx))) { dx->SetMaximumFrameLatency(1); dx->Release(); }
@@ -227,7 +235,7 @@ bool gx_init() {
 }
 
 // ---------------------------------------------------------------- full-screen passes
-struct QuadConst { float src[4]; float color[4]; float depth; s32 mode, opaque, soft; float extra[4], wide[4]; };
+struct QuadConst { float src[4]; float color[4]; float depth; s32 mode, opaque, soft; float extra[4], wide[4], look[4]; };
 static void quad(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, float x, float y, float w, float h,
                  ID3D11PixelShader* ps, ID3D11ShaderResourceView* srv, const QuadConst& q) {
     upload(cb_quad, &q, sizeof q);
@@ -251,18 +259,40 @@ static void quad(ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, float
 
 // ---------------------------------------------------------------- replaying a frame
 float g_shape[2] = {1, 1};  // for the game's side of things, see hook_aim_clamp
-static float ex = 1, ey = 1;  // how much wider or taller the picture is than the console's
-static int S = 2;             // internal resolution
 static u32 g_draws;
 
+static int large_size() {  // as sharp as the window, but no more than three times the scene
+    int n = (int)ceilf(back_h / 456.0f / ey - 0.25f), top = S * 3 < 6 ? S * 3 : 6;
+    return n < S ? S : n > top ? top : n;
+}
+// With an upscaler the scene is drawn small and everything after it, above all the interface, into a second, large set of these.
+static struct { Target efb; ID3D11Texture2D* depth_tex; ID3D11DepthStencilView* depth_dsv; ID3D11ShaderResourceView* depth_srv; int S; } g_large;
+static bool on_large;
+static void ensure_targets();
+static void use_large(bool yes) {
+    if (yes == on_large) return;
+    on_large = yes;
+    if (yes) g_large.S = large_size();
+    std::swap(efb, g_large.efb);
+    std::swap(depth_tex, g_large.depth_tex);
+    std::swap(depth_dsv, g_large.depth_dsv);
+    std::swap(depth_srv, g_large.depth_srv);
+    std::swap(S, g_large.S);
+    if (yes) {
+        ensure_targets();
+        ctx->ClearDepthStencilView(depth_dsv, D3D11_CLEAR_DEPTH, 1, 0);
+    }
+}
 static void ensure_targets() {
     int w = (int)(EFB_W * S * ex + 0.5f), h = (int)(EFB_H * S * ey + 0.5f);
     if (efb.w == w && efb.h == h) return;
     rel(efb);
     rel(depth_tex); rel(depth_dsv); rel(depth_srv);
     efb = make_target(w, h, COLOR);
-    rel(normals);
-    normals = make_target(w, h, DXGI_FORMAT_R10G10B10A2_UNORM);
+    if (!on_large) {
+        rel(normals);
+        normals = make_target(w, h, DXGI_FORMAT_R10G10B10A2_UNORM);
+    }
     D3D11_TEXTURE2D_DESC dd = {UINT(w), UINT(h), 1, 1, DXGI_FORMAT_R24G8_TYPELESS, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
     HR(dev->CreateTexture2D(&dd, 0, &depth_tex));
     D3D11_DEPTH_STENCIL_VIEW_DESC dv = {DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_DSV_DIMENSION_TEXTURE2D};
@@ -286,7 +316,11 @@ static Target& copy_target(Copy& c, int side) {
     }
     return t;
 }
-static ID3D11ShaderResourceView* copy_srv(Copy& c) { return copy_target(c, c.fresh ? !c.front : c.front).srv; }
+static ID3D11ShaderResourceView* copy_srv(Copy& c) {
+    Target& t = c.t[c.fresh ? !c.front : c.front];
+    if (t.srv) return t.srv;  // drawn with the other set, perhaps
+    return copy_target(c, c.fresh ? !c.front : c.front).srv;
+}
 
 // Constants of all draws in one buffer, sent at once: hundreds of small ones take too long.
 template <class T> constexpr UINT step() { return (sizeof(T) + 255) / 256 * 256; }
@@ -379,7 +413,7 @@ static void prepare(Frame& f) {
 }
 
 // The game measures the picture's brightness from a small copy; its CPU gets that one frame later.
-struct Readback { CopyRef c; ID3D11Texture2D* t; };
+struct Readback { CopyRef c; ID3D11Texture2D* t; int s; };
 static std::vector<Readback> g_reads;
 static void read_later(const CopyRef& c, ID3D11Texture2D* src) {
     D3D11_TEXTURE2D_DESC d;
@@ -387,13 +421,14 @@ static void read_later(const CopyRef& c, ID3D11Texture2D* src) {
     d.Usage = D3D11_USAGE_STAGING;
     d.BindFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    Readback r = {c, 0};
+    Readback r = {c, 0, S};
     HR(dev->CreateTexture2D(&d, 0, &r.t));
     ctx->CopyResource(r.t, src);
     g_reads.push_back(r);
 }
 static void finish_reads() {
     for (auto& r : g_reads) {
+        const int S = r.s;
         D3D11_MAPPED_SUBRESOURCE m;
         HR(ctx->Map(r.t, 0, D3D11_MAP_READ, 0, &m));
         u8* out = gptr(r.c->addr);
@@ -438,15 +473,160 @@ static void run_copy(Frame& f, const CopyOp& c, bool first) {
     }
 }
 
+// How far each point of the scene has moved since the picture before: the drawings that left their depth, once more.
+static ID3D11PixelShader *ps_motion, *ps_depth;
+static void draw_motion(Frame& f, int end, ID3D11Buffer** vbs) {
+    static ID3D11DepthStencilState* shown;
+    if (!shown) {
+        D3D11_DEPTH_STENCIL_DESC d = {TRUE, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_LESS_EQUAL};
+        HR(dev->CreateDepthStencilState(&d, &shown));
+        ps_motion = make_ps(HLSL_MOTION, "ps_motion");
+        ps_depth = make_ps(HLSL_QUAD, "ps_depth");
+    }
+    float none[4] = {};
+    UINT stride[2] = {sizeof(Vtx), sizeof(Prev)}, off[2] = {0, 0};
+    ctx->ClearRenderTargetView(g_up.motion.t.rtv, none);
+    ctx->OMSetRenderTargets(1, &g_up.motion.t.rtv, depth_dsv);
+    ctx->OMSetBlendState(0, 0, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(shown, 0);
+    ctx->IASetVertexBuffers(0, 2, vbs, stride, off);
+    ctx->IASetIndexBuffer(f.ib.b, DXGI_FORMAT_R32_UINT, 0);
+    ctx->IASetInputLayout(layout);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(vs_gx, 0, 0);
+    ctx->VSSetConstantBuffers(1, 1, &cb_view[3]);
+    ctx->PSSetShader(ps_motion, 0, 0);
+    D3D11_VIEWPORT vp = {0, 0, (float)efb.w, (float)efb.h, 0, 1};
+    D3D11_RECT all = {0, 0, efb.w, efb.h};
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetScissorRects(1, &all);
+    const Draw* p = 0;
+    for (int n = 0; n < end; n++) {
+        if (f.ops[n].copy) continue;
+        const Draw& d = f.draws[f.ops[n].at];
+        if (d.kind != K_WORLD || d.flat || d.topo || (d.blended && !d.zwrite)) continue;
+        if (!p || p->vblock != d.vblock) bind_vs(f.vcb, d.vblock);
+        if (!p || p->raster != d.raster) ctx->RSSetState(d.raster);
+        ctx->DrawIndexed(d.ni, d.i0, (s32)d.v0);
+        p = &d;
+    }
+    ctx->OMSetRenderTargets(0, 0, 0);
+}
+static void follow_camera(const Frame& f, float alpha) {
+    static float at[3][4];  // of the game's frame, in the world
+    static u32 id;
+    const VsConst& c = f.vs[f.lens];
+    float P[6];
+    memcpy(P, c.reg[8], 16);
+    memcpy(P + 4, c.reg[9], 8);
+    Lens& l = g_up.lens;
+    g_up.before = l;
+    l = {P[5] / (P[4] - 1), P[5] / P[4], 2 * atanf(ey / fabsf(P[2])), efb.w / (float)efb.h};
+    float px = P[0] / ex, py = P[2] / ey, z = P[4] * c.depth[0] - c.depth[1], w = P[5] * c.depth[0];
+    float proj[16] = {px, 0, 0, 0, 0, py, 0, 0, P[1] / ex, P[3] / ey, z, -1, 0, 0, w, 0};
+    float back[16] = {1 / px, 0, 0, 0, 0, 1 / py, 0, 0, 0, 0, 0, 1 / w, P[1] / P[0], P[3] / P[2], -1, z / w};
+    memcpy(l.proj, proj, 64);
+    memcpy(l.back, back, 64);
+    auto join = [](const float a[3][4], const float b[3][4], float o[3][4]) {
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) o[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + (j == 3 ? a[i][3] : 0);
+    };
+    float to[3][4], m[3][4], t[3][4];
+    if (!id) for (int i = 0; i < 3; i++) at[i][i] = 1;
+    if (id != f.id && !f.cut && invert(f.cam, to)) { join(at, to, t); memcpy(at, t, sizeof t); }
+    id = f.id;
+    if (!invert(f.cam, to)) return;
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) m[i][j] = to[i][j] * (1 - alpha) + (i == j) * alpha;
+    if (invert(m, t)) join(at, t, l.pose);
+}
+// The scene is complete: it goes to the upscaler, and all that follows is drawn on the large picture.
+static bool g_scene_before;
+static void enlarge(Frame& f, int end, ID3D11Buffer** vbs) {
+    const D3D12_RESOURCE_STATES in = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    int n = large_size(), w = (int)(EFB_W * n * ex + 0.5f), h = (int)(EFB_H * n * ey + 0.5f);
+    if (g_up.color.t.w != efb.w || g_up.color.t.h != efb.h) {
+        make_shared(g_up.color, efb.w, efb.h, COLOR, in);
+        make_shared(g_up.depth, efb.w, efb.h, DXGI_FORMAT_R32_FLOAT, in);
+        make_shared(g_up.motion, efb.w, efb.h, DXGI_FORMAT_R16G16_FLOAT, in);
+    }
+    if (g_up.out.t.w != w || g_up.out.t.h != h) make_shared(g_up.out, w, h, COLOR, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    for (Shared* s : {&g_up.color, &g_up.depth, &g_up.motion}) lend(*s);
+    draw_motion(f, end, vbs);
+    QuadConst q = {{0, 0, 1, 1}};
+    ctx->OMSetDepthStencilState(0, 0);
+    quad(g_up.depth.t.rtv, 0, 0, 0, (float)efb.w, (float)efb.h, ps_depth, depth_srv, q);
+    ctx->OMSetRenderTargets(0, 0, 0);
+    if (up_on()) ctx->CopyResource(g_up.color.t.tex, efb.tex);
+    for (Shared* s : {&g_up.color, &g_up.depth, &g_up.motion}) give_back(*s);
+    ctx->Flush();
+    if (!up_on()) return;
+    bool ok = up_run();
+    Target small = efb;
+    ID3D11DepthStencilView* small_depth = depth_dsv;
+    use_large(true);
+    if (ok) {
+        lend(g_up.out);
+        ctx->CopyResource(efb.tex, g_up.out.t.tex);
+        give_back(g_up.out);
+    } else quad(efb.rtv, 0, 0, 0, (float)efb.w, (float)efb.h, ps_copy, small.srv, q);
+    for (size_t n = end; n < f.ops.size(); n++) {  // the game empties the picture at its end, which the small one will not see
+        if (!f.ops[n].copy || !f.copies[f.ops[n].at].clear) continue;
+        const CopyOp& c = f.copies[f.ops[n].at];
+        ctx->ClearRenderTargetView(small.rtv, c.color);
+        ctx->ClearDepthStencilView(small_depth, D3D11_CLEAR_DEPTH, c.z, 0);
+        break;
+    }
+}
+
+static void draw_window(Frame& f, ID3D11RenderTargetView* to, ID3D11ShaderResourceView* from, int w0, int h0, int fps);
+static void draw_bare(Frame& f) {  // what the window would show without the interface
+    float black[4] = {};
+    if (g_up.bare.t.w != back_w || g_up.bare.t.h != back_h)
+        make_shared(g_up.bare, back_w, back_h, g_set.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    lend(g_up.bare);
+    ctx->ClearRenderTargetView(g_up.bare.t.rtv, black);
+    ctx->OMSetRenderTargets(0, 0, 0);
+    draw_window(f, g_up.bare.t.rtv, efb.srv, efb.w, efb.h, -1);
+    ctx->OMSetRenderTargets(0, 0, 0);
+    give_back(g_up.bare);
+}
+static int light_size() {  // how many of the picture's points one of the added lighting covers
+    static const int by[4][7] = {{1, 1, 2, 3, 4, 5, 6}, {1, 1, 2, 2, 3, 3, 4}, {1, 1, 1, 2, 2, 2, 3}, {1, 1, 1, 1, 1, 1, 1}};
+    return by[g_set.fx_res][S];
+}
 static void replay(Frame& f, float alpha, bool first) {
+    if (g_12.on) fg_begin();
+    use_large(false);
+    if (g_set.scale != S) S = g_set.scale;
     ensure_targets();
+    int scene_end = 0;  // number of the operation after the last one of the 3D scene
+    if ((up_on() || fg_on()) && !f.menu && f.fx_at >= 0)
+        for (int n = (int)f.ops.size(); n-- && !scene_end;) if (!f.ops[n].copy && f.draws[f.ops[n].at].kind == K_WORLD) scene_end = n + 1;
+    static struct { u32 id; float alpha; double at; } before;
+    float was = alpha;
+    if (scene_end) {
+        double now = real_seconds();
+        g_up.reset = !g_scene_before || f.cut || f.id < before.id || f.id - before.id > 2;
+        if (!g_up.reset) was = before.alpha - (float)(f.id - before.id);
+        g_up.ms = (float)(now - before.at) * 1000;
+        g_up.ms = g_up.ms < 1 ? 1 : g_up.ms > 100 ? 100 : g_up.ms;
+        before = {f.id, alpha, now};
+        if (up_on()) up_jitter(EFB_W * S, EFB_W * large_size(), g_up.jitter);
+        else g_up.jitter[0] = g_up.jitter[1] = 0;
+        follow_camera(f, alpha);
+    }
+    g_scene_before = g_up.scene = scene_end;
+    bool bare = !scene_end || !fg_on();
+    if (up_on() && !scene_end) use_large(true);  // menus and films
     if (first) finish_reads();
     prepare(f);
     for (auto& c : f.used) c->fresh = false;
     for (auto& c : f.copies) if (c.to) c.to->fresh = false;
     float fx = (ex - 1) * EFB_W / 2, fy = (ey - 1) * f.pic_h / 2;  // extra picture on each side, in console pixels
     View v = {alpha, 0, 0, 0, {1, 1}};
+    v.was = alpha;
     upload(cb_view[0], &v, sizeof v);
+    v.was = was;
+    if (scene_end) { v.jitter[0] = 2 * g_up.jitter[0] / efb.w; v.jitter[1] = -2 * g_up.jitter[1] / efb.h; }
     v.scale[0] = 1 / ex;
     v.scale[1] = 1 / ey;
     v.offset[1] = (1 - 1 / ey) * (1 - f.pic_h / (float)EFB_H);
@@ -475,7 +655,9 @@ static void replay(Frame& f, float alpha, bool first) {
     const Draw* p = 0;
     for (size_t n = 0; n < f.ops.size(); n++) {
         const Op& o = f.ops[n];
-        if (lighting && (int)n == f.fx_at) { fx_run(f, scene, efb, depth_srv, normals, S > 2 ? S / 2 + 1 : S); p = 0; }
+        if (scene_end && (int)n == scene_end) { enlarge(f, scene_end, vbs); p = 0; }
+        if (!bare && (int)n >= scene_end && (o.copy ? n + 1 == f.ops.size() : f.draws[o.at].kind == K_HUD || f.draws[o.at].cross)) { draw_bare(f); bare = true; p = 0; }
+        if (lighting && (int)n == f.fx_at) { fx_run(f, scene, efb, depth_srv, normals, light_size()); p = 0; }
         if (o.copy) { run_copy(f, f.copies[o.at], first); p = 0; continue; }
         const Draw& d = f.draws[o.at];
         if (lighting && g_set.rt_shadows && scene.sun[3] && d.kind == K_OFF && d.zwrite && !d.blended) continue;  // the game's own shadows make room
@@ -588,10 +770,9 @@ static bool fit_window() {  // false while the window is minimised
     if (g_12.on) {
         for (int i = 0; i < 3; i++) { rel(g_12.rtv[i]); rel(g_12.tex[i]); }
         ctx->Flush();
-        HR(g_12.queue->Signal(g_12.fence, ++g_12.passed));  // the old pictures may still be in use
-        HR(g_12.fence->SetEventOnCompletion(g_12.passed, g_12.idle));
-        WaitForSingleObject(g_12.idle, INFINITE);
-        HR(swap->ResizeBuffers(3, rc.right, rc.bottom, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT));
+        if (fg_on()) fg_resize();
+        wait_12();  // the old pictures may still be in use
+        HR(swap->ResizeBuffers(3, rc.right, rc.bottom, DXGI_FORMAT_UNKNOWN, g_12.flags));
         D3D11_RESOURCE_FLAGS use = {D3D11_BIND_RENDER_TARGET};
         for (int i = 0; i < 3; i++) {
             ID3D12Resource* r;
@@ -614,6 +795,29 @@ static bool fit_window() {  // false while the window is minimised
     back_h = rc.bottom;
     return true;
 }
+// The finished picture on the window, with the player's picture settings.
+static void draw_window(Frame& f, ID3D11RenderTargetView* to, ID3D11ShaderResourceView* from, int w0, int h0, int fps) {
+    float x, y, w, h, a, b;
+    picture_rect((float)back_w, (float)back_h, x, y, w, h, a, b);
+    QuadConst q = {{0, 0, 1, 1}, {g_set.brightness / 100.0f, g_set.contrast / 100.0f, 100.0f / g_set.gamma, g_set.saturation / 100.0f}};
+    q.mode = fps;
+    q.opaque = g_set.pixelated;
+    q.soft = g_set.fxaa && !up_on();
+    q.extra[0] = 1.0f / w0;
+    q.extra[1] = 1.0f / h0;
+    q.extra[2] = g_set.sharpen / 100.0f;
+    q.look[0] = g_set.vignette / 100.0f;
+    q.look[1] = g_set.grain / 100.0f;
+    q.look[2] = g_set.warmth / 100.0f;
+    q.look[3] = g_pictures % 256 + 1.0f;
+    q.wide[0] = f.menu ? ex : 1;
+    q.wide[1] = f.menu ? ey : 1;
+    q.wide[2] = hdr ? g_set.hdr_white / 80.0f : 0;
+    q.wide[3] = fmaxf(1, (float)g_set.hdr_peak / g_set.hdr_white);
+    ctx->OMSetBlendState(0, 0, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(0, 0);
+    quad(to, 0, x, y, w, h, ps_present, from, q);
+}
 static void show(Frame& f, int fps, const char* shot) {
     float black[4] = {};
     UINT turn = g_12.on ? g_12.swap->GetCurrentBackBufferIndex() : 0;
@@ -621,22 +825,7 @@ static void show(Frame& f, int fps, const char* shot) {
     ctx->ClearRenderTargetView(back_rtv, black);
     if (f.out) {
         Target& t = copy_target(*f.out, f.out->fresh ? !f.out->front : f.out->front);
-        float x, y, w, h, a, b;
-        picture_rect((float)back_w, (float)back_h, x, y, w, h, a, b);
-        QuadConst q = {{0, 0, 1, 1}, {g_set.brightness / 100.0f, g_set.contrast / 100.0f, 100.0f / g_set.gamma, g_set.saturation / 100.0f}};
-        q.mode = g_set.show_fps ? fps : -1;
-        q.opaque = g_set.pixelated;
-        q.soft = g_set.fxaa;
-        q.extra[0] = 1.0f / t.w;
-        q.extra[1] = 1.0f / t.h;
-        q.extra[2] = g_set.sharpen / 100.0f;
-        q.wide[0] = f.menu ? ex : 1;
-        q.wide[1] = f.menu ? ey : 1;
-        q.wide[2] = hdr ? g_set.hdr_white / 80.0f : 0;
-        q.wide[3] = fmaxf(1, (float)g_set.hdr_peak / g_set.hdr_white);
-        ctx->OMSetBlendState(0, 0, 0xFFFFFFFF);
-        ctx->OMSetDepthStencilState(0, 0);
-        quad(back_rtv, 0, x, y, w, h, ps_present, t.srv, q);
+        draw_window(f, back_rtv, t.srv, t.w, t.h, g_set.show_fps ? fps : -1);
     }
     if (shot) {  // what the player sees, after the picture settings
         ID3D11Texture2D* bb;
@@ -650,8 +839,12 @@ static void show(Frame& f, int fps, const char* shot) {
         g_12.on->ReleaseWrappedResources(&g_12.tex[turn], 1);
         ctx->Flush();
     }
-    swap->Present(g_set.vsync, 0);
-    if (g_12.on) WaitForSingleObject(g_12.turn, 100);  // DirectX 11 waits by itself (SetMaximumFrameLatency)
+    if (fg_on()) {
+        float r[4], a, b;
+        picture_rect((float)back_w, (float)back_h, r[0], r[1], r[2], r[3], a, b);
+        fg_present(swap, g_set.vsync, r, g_set.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM);
+    } else swap->Present(g_set.vsync, 0);
+    if (g_12.turn) WaitForSingleObject(g_12.turn, 100);  // DirectX 11 waits by itself (SetMaximumFrameLatency)
     static const char* smoke = getenv("DC_SMOKE");  // the launcher's test of a fresh build: hidden, over after so many pictures
     if (++g_pictures == (smoke ? (u32)atoi(smoke) : 0)) { logf("smoke test passed\n"); TerminateProcess(GetCurrentProcess(), 0); }
 }
@@ -732,7 +925,7 @@ static void render_thread() {
         if (!first && last_alpha >= 1 && alpha >= 1 && !memcmp(aim, last_aim, sizeof aim)) continue;  // nothing would change
         memcpy(last_aim, aim, sizeof aim);
         if (g_set.fps && !g_set.vsync) {  // wait for the next turn; the last millisecond without sleeping, for even steps
-            double step = 1.0 / g_set.fps;
+            double step = (fg_on() && g_up.scene ? 2.0 : 1.0) / g_set.fps;  // every other picture is generated
             if (next < t - step) next = t;
             while ((t = real_seconds()) < next) { if (next - t > 0.0015) Sleep(1); else YieldProcessor(); }
             next += step;
@@ -807,7 +1000,7 @@ static void render_thread() {
         t_show += real_seconds() - t1;
         last_alpha = alpha;
         t = real_seconds();
-        if (t - fps_at >= 0.5) { fps = (int)((g_pictures - fps_pics) / (t - fps_at) + 0.5); fps_at = t; fps_pics = g_pictures; }
+        if (t - fps_at >= 0.5) { fps = (int)((g_pictures - fps_pics) * (fg_on() && g_up.scene ? 2 : 1) / (t - fps_at) + 0.5); fps_at = t; fps_pics = g_pictures; }
         if (t - log_at >= 5) {
             logf("[%6.1f s] %.1f fps, game %.1f fps, %u draws/picture, %.2f + %.2f ms\n", now_seconds(), (g_pictures - log_pics) / (t - log_at), (games - log_games) / (t - log_at),
                  g_pictures != log_pics ? (g_draws - log_draws) / (g_pictures - log_pics) : 0, t_replay * 1000 / (g_pictures - log_pics + 1), t_show * 1000 / (g_pictures - log_pics + 1));

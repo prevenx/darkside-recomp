@@ -351,7 +351,7 @@ static ID3D11SamplerState* sampler(u32 i) {
     d.AddressU = wrap[m0 & 3];
     d.AddressV = wrap[m0 >> 2 & 3];
     d.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-    d.MipLODBias = one ? 0 : (s8)(m0 >> 9 & 0xFF) / 32.0f;
+    d.MipLODBias = mip_bias + (one ? 0 : (s8)(m0 >> 9 & 0xFF) / 32.0f);
     d.MinLOD = mip && !one ? (m1 & 0xFF) / 16.0f : 0;
     d.MaxLOD = !mip ? 0 : one || (g_set.tex_hd && m1 >> 8 & 0xF0) ? 100 : (m1 >> 8 & 0xFF) / 16.0f;  // enlarged textures have more levels
     d.MaxAnisotropy = g_set.aniso;
@@ -696,6 +696,7 @@ static void group_hud(Frame& f) {
     for (size_t i = 0; i < f.draws.size(); i++) {
         const Draw& d = f.draws[i];
         if (d.kind != K_HUD || d.cross || !d.flat) continue;
+        if (d.nv > 24 && i + 1 < f.draws.size() && f.draws[i + 1].cross) continue;  // the trail of the laser stays with the crosshair
         bool across = d.box[0] <= 2 && d.box[2] >= EFB_W - 2, down = d.box[1] <= 2 && d.box[3] >= f.pic_h - 2;
         if (across || down) {  // a bar at the top or bottom, or along a side
             f.draws[i].side[0] = across ? 2 : d.box[0] + d.box[2] < EFB_W * 0.72f ? -1 : d.box[0] + d.box[2] > EFB_W * 1.28f;

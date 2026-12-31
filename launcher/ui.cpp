@@ -23,8 +23,8 @@ static float g_dt;
 // ---------------------------------------------------------------- settings
 struct Opt { const char* key; int def, v; };
 static Opt g_opt[] = {
-    {"api", 0}, {"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"pixelated", 0}, {"tex_hd", 0}, {"tex_dump", 0}, {"relief", 0}, {"gloss", 0},
-    {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"hdr", 0}, {"hdr_white", 200}, {"hdr_peak", 800},
+    {"api", 0}, {"upscale", 0}, {"framegen", 0}, {"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"pixelated", 0}, {"tex_hd", 0}, {"tex_dump", 0}, {"relief", 0}, {"gloss", 0},
+    {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"fx_res", 1}, {"tex_bias", 0}, {"vignette", 0}, {"grain", 0}, {"warmth", 0}, {"hdr", 0}, {"hdr_white", 200}, {"hdr_peak", 800},
     {"fullscreen", 0}, {"width", 1280}, {"height", 720}, {"aspect", 0}, {"hud", 100}, {"fps", 240}, {"vsync", 0}, {"show_fps", 0},
     {"brightness", 0}, {"contrast", 100}, {"gamma", 100}, {"saturation", 100}, {"volume", 100},
     {"cross_style", 3}, {"cross_size", 100}, {"cross_tint", 1}, {"cross_color", 0x00FF66},
@@ -38,10 +38,10 @@ static const KeyName KEYS[20] = {
     {"key_stick_up", "Nunchuk up"}, {"key_stick_down", "Nunchuk down"}, {"key_stick_left", "Nunchuk left"}, {"key_stick_right", "Nunchuk right"}};
 struct Preset { const char* name; std::vector<std::pair<const char*, int>> v; };
 static const std::vector<Preset> PRESETS = {
-    {"Low", {{"scale", 1}, {"aniso", 1}, {"trilinear", 0}, {"fxaa", 0}, {"sharpen", 0}, {"tex_hd", 0}, {"relief", 0}, {"gloss", 0}, {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}}},
-    {"Medium", {{"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"tex_hd", 1}, {"relief", 0}, {"gloss", 0}, {"ao", 60}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}}},
-    {"High", {{"scale", 3}, {"aniso", 8}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 15}, {"tex_hd", 1}, {"relief", 40}, {"gloss", 40}, {"ao", 80}, {"rt_shadows", 80}, {"rt_reflect", 0}, {"shafts", 60}}},
-    {"Ultra", {{"scale", 4}, {"aniso", 16}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 15}, {"tex_hd", 1}, {"relief", 60}, {"gloss", 60}, {"ao", 100}, {"rt_shadows", 100}, {"rt_reflect", 80}, {"shafts", 80}}}};
+    {"Low", {{"scale", 1}, {"aniso", 1}, {"trilinear", 0}, {"fxaa", 0}, {"sharpen", 0}, {"tex_hd", 0}, {"relief", 0}, {"gloss", 0}, {"ao", 0}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"fx_res", 0}, {"tex_bias", 0}}},
+    {"Medium", {{"scale", 2}, {"aniso", 4}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 0}, {"tex_hd", 1}, {"relief", 0}, {"gloss", 0}, {"ao", 60}, {"rt_shadows", 0}, {"rt_reflect", 0}, {"shafts", 0}, {"fx_res", 1}, {"tex_bias", 0}}},
+    {"High", {{"scale", 3}, {"aniso", 8}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 15}, {"tex_hd", 1}, {"relief", 40}, {"gloss", 40}, {"ao", 80}, {"rt_shadows", 80}, {"rt_reflect", 0}, {"shafts", 60}, {"fx_res", 1}, {"tex_bias", 0}}},
+    {"Ultra", {{"scale", 4}, {"aniso", 16}, {"trilinear", 1}, {"fxaa", 1}, {"sharpen", 15}, {"tex_hd", 1}, {"relief", 60}, {"gloss", 60}, {"ao", 100}, {"rt_shadows", 100}, {"rt_reflect", 80}, {"shafts", 80}, {"fx_res", 1}, {"tex_bias", 0}}}};
 
 static Opt& opt(const S& key) {
     static std::map<S, Opt*> at;
@@ -504,6 +504,29 @@ static void copy_report() {
 }
 
 // ---------------------------------------------------------------- pages
+// What the upscalers need: DirectX 12 and their files, which are not ours to give away.
+static void page_upscaling() {
+    heading("Upscaling and generated pictures");
+    int before[2] = {val("upscale"), val("framegen")};
+    columns();
+    choose("upscale", "Upscaling", {"Off", "AMD FSR 4 / newest", "AMD FSR 3", "Intel XeSS", "NVIDIA DLSS"}, {0, 1, 4, 2, 3}, "Draws the scene at the render resolution and enlarges it to your window with the help of the pictures before. Also smooths edges and calms flicker. The HUD stays sharp.");
+    next_column();
+    choose("framegen", "Generated pictures", {"Off", "AMD FSR", "Intel XeSS", "NVIDIA DLSS"}, {0, 1, 2, 3}, "Shows a calculated picture between every two drawn ones. For fast monitors when the graphics card cannot keep up; the aim reacts a little later.");
+    end_columns();
+    int up = val("upscale"), gen = val("framegen");
+    if (((up && !before[0]) || (gen && !before[1])) && val("api") != 1) { val("api") = 1; say("Switched to DirectX 12, which upscaling and generated pictures need."); }
+    if (!up && !gen) return;
+    if (val("api") != 1) { note("Has no effect now: it needs \"Play with DirectX 12\" on the page Display & HUD.", INK); return; }
+    const char* file[] = {0, "amd_fidelityfx_loader_dx12.dll", "libxess.dll", "sl.interposer.dll", "amd_fidelityfx_loader_dx12.dll", "libxess_fg.dll"};
+    for (int k : {up, gen == 2 ? 5 : gen}) if (k && !exists(g_dir + L"\\upscalers\\" + wide(file[k]))) { note("Missing: upscalers\\" + S(file[k]) + ". See README.md for where to get it.", INK); break; }
+    if (up) {
+        int h = val("fullscreen") ? GetSystemMetrics(SM_CYSCREEN) : val("height"), s = val("scale"), out = std::min({6, s * 3, (int)ceilf(h / 456.0f - 0.25f)});  // as large_size() in runtime/render.cpp
+        note(out <= s ? "The scene is drawn at " + std::to_string(s) + "×, already enough for your window, so only edges and flicker get better. Lower the render resolution for more speed."
+                      : "The scene is drawn at " + std::to_string(s) + "× and enlarged to " + std::to_string(out) + "×.");
+    }
+    if (up == 3 || gen == 3) note("DLSS needs a GeForce RTX card, generated pictures an RTX 40 or newer. Not tested yet: if it does not start, the game runs without it.");
+    if (gen) note("Generated pictures switch HDR off. They make the picture smoother, not the aim faster.");
+}
 static void page_graphics() {
     float x = cur.x;
     for (const Preset& p : PRESETS) {
@@ -511,7 +534,7 @@ static void page_graphics() {
         for (auto& v : p.v) on &= val(v.first) == v.second;
         if (row_button(p.name, x, on ? CHOSEN : PLAIN, true, "Sets everything on this page at once. You can still change single options afterwards.")) for (auto& v : p.v) val(v.first) = v.second;
     }
-    if (row_button("Defaults", x, PLAIN, true, "Back to the original settings of this page.")) { defaults([](const S& k) { for (auto& v : PRESETS[0].v) if (k == v.first) return true; return k == "pixelated" || k == "tex_dump"; }); }
+    if (row_button("Defaults", x, PLAIN, true, "Back to the original settings of this page.")) { defaults([](const S& k) { for (auto& v : PRESETS[0].v) if (k == v.first) return true; return k == "pixelated" || k == "tex_dump" || k == "upscale" || k == "framegen"; }); }
     cur.y += 50;
     columns();
     heading("Picture");
@@ -528,11 +551,14 @@ static void page_graphics() {
     slider("rt_reflect", "Ray traced reflections (experimental)", 0, 100, 5, "%", "Dark and wet floors reflect their surroundings. The most demanding effect.", "Off");
     note("Ray tracing is experimental and still has many bugs: reflections can flicker and some places can look too dark. If something looks wrong, turn the reflections off first, then the shadows.", val("rt_shadows") || val("rt_reflect") ? INK : DIM);
     slider("shafts", "Volumetric light", 0, 100, 5, "%", "Shafts of sunlight in dusty air.", "Off");
+    choose("fx_res", "Detail of the lighting", {"Low", "Normal", "High", "Full"}, {0, 1, 2, 3}, "How finely shadows in corners, ray tracing and volumetric light are calculated. High and Full are demanding.");
     end_columns();
+    if (!on_wine()) page_upscaling();
     heading("Textures and characters");
     columns();
     check("tex_hd", "HD textures", "Enlarges textures up to 4 times and keeps their edges sharp. A picture of the same name in textures\\hd is used first.");
     check("tex_dump", "Save original textures", "Writes the textures you meet while playing to textures\\original, to improve with AI and put into textures\\hd.");
+    choose("tex_bias", "Texture sharpness", {"Softer", "Soft", "Normal", "Sharp", "Very sharp"}, {-2, -1, 0, 1, 2}, "Sharper textures in the distance; too much of it shimmers in motion.");
     next_column();
     slider("relief", "Surface relief", 0, 100, 5, "%", "Skin, cloth, wood and stone get depth from their textures (PBR style).", "Off");
     slider("gloss", "Surface gloss", 0, 100, 5, "%", "Smooth surfaces catch the sunlight (PBR style).", "Off");
@@ -608,17 +634,24 @@ static void page_picture() {
             small.px.push_back(0xFF000000 | sum[2] / n << 16 | sum[1] / n << 8 | sum[0] / n);
         }
     }
-    std::vector<int> now = {val("brightness"), val("contrast"), val("gamma"), val("saturation")};
+    std::vector<int> now = {val("brightness"), val("contrast"), val("gamma"), val("saturation"), val("warmth"), val("vignette"), val("grain")};
     if (!small.px.empty() && now != made) {  // the same steps as ps_present in runtime/gx_shaders.h
         renew(shown);
         shown = small;
+        u32 seed = 1, n = 0;
         for (u32& c : shown.px) {
+            float x = ((n % W) / (float)W - 0.5f) * 1.15f, y = (n / W) / (float)H - 0.5f, d = std::max(0.0f, std::min(1.0f, ((x * x + y * y) * 1.6f - 0.12f) / 0.63f));
+            n++;
             float v[3];
             for (int k = 0; k < 3; k++) v[k] = ((c >> (k * 8) & 255) / 255.0f - 0.5f) * now[1] / 100 + 0.5f + now[0] / 100.0f;
             float l = v[2] * 0.3f + v[1] * 0.59f + v[0] * 0.11f;
             for (float& q : v) q = powf(std::max(0.0f, std::min(1.0f, l + (q - l) * now[3] / 100)), 100.0f / now[2]);
+            static const float WARM[] = {-0.14f, 0.01f, 0.10f};
+            for (int k = 0; k < 3; k++) v[k] *= (1 + now[4] / 100.0f * WARM[k]) * (1 - now[5] / 100.0f * d * d * (3 - 2 * d));
+            l = std::max(0.0f, std::min(1.0f, v[2] * 0.3f + v[1] * 0.59f + v[0] * 0.11f));
+            float g = (rnd(seed) + rnd(seed) - 1) * now[6] / 100.0f * 0.16f * sqrtf(l) * (1.15f - l);
             c = 0xFF000000;
-            for (int k = 0; k < 3; k++) c |= (u32)(v[k] * 255) << (k * 8);
+            for (int k = 0; k < 3; k++) c |= (u32)(std::max(0.0f, std::min(1.0f, v[k] + g)) * 255) << (k * 8);
         }
         made = now;
     }
@@ -628,13 +661,17 @@ static void page_picture() {
     slider("contrast", "Contrast", 50, 150, 1, "%", "Distance between dark and bright.");
     slider("gamma", "Gamma", 50, 200, 1, "%", "Lifts dark areas without making bright ones glare.");
     slider("saturation", "Saturation", 0, 200, 1, "%", "0% is black and white.");
+    slider("warmth", "Color temperature", -100, 100, 5, "", "Below 0 colder and bluer, above 0 warmer.");
+    heading("Film look");
+    slider("vignette", "Dark corners", 0, 100, 5, "%", "Darkens the picture towards its corners.", "Off");
+    slider("grain", "Film grain", 0, 100, 5, "%", "Fine moving noise, like on film.", "Off");
     next_column();
     heading("Example");
     float h = cur.w * H / W;
     image(shown, {cur.x, cur.y, cur.w, h});
     cur.y += h + 12;
     float x = cur.x;
-    if (row_button("Reset colors", x)) defaults([](const S& k) { return k == "brightness" || k == "contrast" || k == "gamma" || k == "saturation"; });
+    if (row_button("Reset colors", x)) defaults([](const S& k) { return k == "brightness" || k == "contrast" || k == "gamma" || k == "saturation" || k == "warmth" || k == "vignette" || k == "grain"; });
     cur.y += 48;
     heading("Sound");
     slider("volume", "Game volume", 0, 100, 1, "%", "Only the volume inside the game.");

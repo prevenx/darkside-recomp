@@ -6,13 +6,13 @@
 static const char VS_GX[] = R"(
 cbuffer C : register(b0) { float4 T[64]; float4 N[32]; float4 PT[64]; uint4 L[32]; uint4 R[24]; float4 vp; float4 dz;
                          float4 T0[64]; float4 PT0[64]; float4 PR0[2]; };  // the same, one game frame earlier
-cbuffer V : register(b1) { float alpha; float surf; float relief; float gloss; float2 vscale; float2 voffset; float4 sunv; float4 lightm[3]; float lit; };  // see View in gfx.h
+cbuffer V : register(b1) { float alpha; float surf; float relief; float gloss; float2 vscale; float2 voffset; float4 sunv; float4 lightm[3]; float lit; float was; float2 jitter; };  // see View in gfx.h
 struct I { float3 pos : POS; uint mtx : MTX; float3 n0 : NRM0; float3 n1 : NRM1; float3 n2 : NRM2; float4 c0 : COL0; float4 c1 : COL1;
            float4 uv0 : UV0; float4 uv1 : UV1; float4 uv2 : UV2; float4 uv3 : UV3; uint4 t0 : TMTX0; uint4 t1 : TMTX1; float3 pos0 : POS1; float4 col0 : COL2; };
-struct O { float4 pos : SV_Position; float4 c0 : C0; float4 c1 : C1; float3 t[8] : T; float3 p : P; float3 n : N; float2 clip : SV_ClipDistance; };
+struct O { float4 pos : SV_Position; float4 c0 : C0; float4 c1 : C1; float3 t[8] : T; float3 p : P; float3 n : N; float2 clip : SV_ClipDistance; float4 here : HERE; float4 was : WAS; };
 uint reg(uint r) { return R[r >> 2][r & 3]; }
 float4 rgba(uint v) { return float4(v >> 24, v >> 16 & 255, v >> 8 & 255, v & 255) / 255.0; }
-float3 xform(float4 v, uint row) { return float3(dot(lerp(T0[row & 63], T[row & 63], alpha), v), dot(lerp(T0[row + 1 & 63], T[row + 1 & 63], alpha), v), dot(lerp(T0[row + 2 & 63], T[row + 2 & 63], alpha), v)); }
+float3 xform(float4 v, uint row, float k) { return float3(dot(lerp(T0[row & 63], T[row & 63], k), v), dot(lerp(T0[row + 1 & 63], T[row + 1 & 63], k), v), dot(lerp(T0[row + 2 & 63], T[row + 2 & 63], k), v)); }
 float3 nrmx(float3 n, uint row) { return float3(dot(N[row & 31].xyz, n), dot(N[row + 1 & 31].xyz, n), dot(N[row + 2 & 31].xyz, n)); }
 float4 light(uint ctl, float4 mat, float4 amb, float3 p, float3 n) {
     if (!(ctl & 2)) return mat;
@@ -45,21 +45,29 @@ float4 light(uint ctl, float4 mat, float4 amb, float3 p, float3 n) {
     }
     return mat * saturate(acc);
 }
+float4 project(float3 p, float k) {
+    float4 pa = lerp(PR0[0], asfloat(R[8]), k);
+    float P0 = pa.x, P1 = pa.y, P2 = pa.z, P3 = pa.w, P4 = asfloat(reg(0x24)), P5 = asfloat(reg(0x25));
+    if (reg(0x26) == 0) return float4(P0 * p.x + P1 * p.z, P2 * p.y + P3 * p.z, P4 * p.z + P5, -p.z);
+    return float4(P0 * p.x + P1, P2 * p.y + P3, P4 * p.z + P5, 1);
+}
+float4 place(float4 c) {
+    float4 q = float4(c.x * vp.x + c.w * vp.z, c.y * vp.y + c.w * vp.w, c.z * dz.x + c.w * dz.y, c.w);
+    q.xy = q.xy * vscale + q.w * voffset;
+    return q;
+}
 O main(I v) {
     O o;
+    o.was = place(project(xform(float4(lerp(v.pos0, v.pos, was), 1), v.mtx, was), was));
     v.pos = lerp(v.pos0, v.pos, alpha);
     v.c0 = lerp(v.col0, v.c0, alpha);
-    float3 p = xform(float4(v.pos, 1), v.mtx);
+    float3 p = xform(float4(v.pos, 1), v.mtx, alpha);
     float3 n = nrmx(v.n0, v.mtx);
     n = dot(n, n) > 0 ? normalize(n) : n;
-    float4 pa = lerp(PR0[0], asfloat(R[8]), alpha);
-    float P0 = pa.x, P1 = pa.y, P2 = pa.z, P3 = pa.w, P4 = asfloat(reg(0x24)), P5 = asfloat(reg(0x25));
-    float4 c;
-    if (reg(0x26) == 0) c = float4(P0 * p.x + P1 * p.z, P2 * p.y + P3 * p.z, P4 * p.z + P5, -p.z);
-    else c = float4(P0 * p.x + P1, P2 * p.y + P3, P4 * p.z + P5, 1);
+    float4 c = project(p, alpha);
     o.clip = float2(c.z + c.w, -c.z);
-    o.pos = float4(c.x * vp.x + c.w * vp.z, c.y * vp.y + c.w * vp.w, c.z * dz.x + c.w * dz.y, c.w);
-    o.pos.xy = o.pos.xy * vscale + o.pos.w * voffset;
+    o.pos = o.here = place(c);
+    o.pos.xy += o.pos.w * jitter;
     o.p = p;
     o.n = n;
     if (lit > 0) {
@@ -89,7 +97,7 @@ O main(I v) {
         if (type == 0) {
             float3 s = src == 0 ? v.pos : src == 1 ? v.n0 : src == 3 ? v.n1 : src == 4 ? v.n2 : src >= 5 ? float3(uv[min(src - 5, 7)], 1) : float3(0, 0, 0);
             if (!(info >> 2 & 1)) s.z = 1;
-            t = xform(float4(s, 1), tm[g]);
+            t = xform(float4(s, 1), tm[g], alpha);
             if (!(info >> 1 & 1)) t.z = 1;
         } else if (type == 1) {
             float3 lp = float3(asfloat(L[(info >> 15 & 7) * 4 + 2].zw), asfloat(L[(info >> 15 & 7) * 4 + 3].x));
@@ -109,8 +117,12 @@ O main(I v) {
 }
 )";
 
+static const char HLSL_MOTION[] = R"(
+struct O { float4 pos : SV_Position; float4 c0 : C0; float4 c1 : C1; float3 t[8] : T; float3 p : P; float3 n : N; float2 clip : SV_ClipDistance; float4 here : HERE; float4 was : WAS; };
+float2 ps_motion(O i) : SV_Target { return i.was.w > 0 ? (i.was.xy / i.was.w - i.here.xy / i.here.w) * float2(0.5, -0.5) : 0; }  // in pictures, downwards
+)";
 static const char HLSL_QUAD[] = R"(
-cbuffer Q : register(b0) { float4 src; float4 color; float depth; int mode; int opaque; int pad; float4 extra; float4 wide; };
+cbuffer Q : register(b0) { float4 src; float4 color; float depth; int mode; int opaque; int pad; float4 extra; float4 wide; float4 look; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct O { float4 pos : SV_Position; float2 uv : UV; };
@@ -122,6 +134,7 @@ O vs(uint id : SV_VertexID) {
     return o;
 }
 float4 ps_clear() : SV_Target { return color; }
+float ps_depth(O i) : SV_Target { return tex.Load(int3(i.pos.xy, 0)).r; }
 // Final picture: scaling, edge smoothing, sharpening and colour. color = brightness, contrast, 1/gamma, saturation;
 // extra = source texel size, sharpening; opaque = hard pixels; pad = edge smoothing; mode = frame rate or -1.
 float3 px(float2 uv, float2 foot) {  // average over the area one screen pixel covers
@@ -138,9 +151,9 @@ bool digit(int n, int2 p) {  // 3x5 font
 float4 ps_present(O i) : SV_Target {
     float2 foot = float2(ddx(i.uv.x), ddy(i.uv.y)), e = max(foot, extra.xy);
     float3 c = px(i.uv, foot);
-    float2 in43 = (i.uv - 0.5) * wide.xy + 0.5;  // a menu keeps its shape; beside it goes a dark, blurred reflection of its edge
+    float2 in43 = (i.uv - 0.5) * wide.xy + 0.5;  // a menu keeps its shape; beside it goes its edge, dark and blurred
     if (any(in43 < 0) || any(in43 > 1)) {
-        float2 m = in43 < 0 ? -in43 : in43 > 1 ? 2 - in43 : in43;
+        float2 m = in43 < 0 ? -in43 * 0.08 : in43 > 1 ? 1 - (in43 - 1) * 0.08 : in43;  // only its outermost strip, or logos would show up again
         c = 0;
         [unroll] for (int k = 0; k < 24; k++) {
             float a = k * 2.4;
@@ -163,6 +176,14 @@ float4 ps_present(O i) : SV_Target {
     c = (c - 0.5) * color.y + 0.5 + color.x;
     c = saturate(lerp(luma(c).xxx, c, color.w));
     c = pow(c, color.z);
+    c *= 1 + look.z * float3(0.10, 0.01, -0.14);  // warmer or colder
+    if (look.x > 0) { float2 m = (i.uv - 0.5) * float2(1.15, 1); c *= 1 - look.x * smoothstep(0.12, 0.75, dot(m, m) * 1.6); }
+    if (look.y > 0) {  // film grain, strongest in the middle tones
+        float2 at = floor(i.pos.xy / 1.5) + look.w * float2(37.31, 17.77);
+        float r = frac(sin(dot(at, float2(12.9898, 78.233))) * 43758.5453) + frac(sin(dot(at, float2(39.346, 11.135))) * 24634.6345) - 1;
+        c += r * look.y * 0.16 * sqrt(saturate(luma(c))) * (1.15 - luma(c));
+    }
+    c = saturate(c);
     if (mode >= 0) {
         int2 p = int2(i.uv / foot) / 4 - int2(4, 4);
         int m = min(mode, 999);

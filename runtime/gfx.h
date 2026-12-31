@@ -30,6 +30,7 @@ struct PsConst { s32 col[4][4], konst[4][4]; float dim[8][4], su[8][4]; s32 ind[
 
 // Memory on the graphics card for one kind of data of a frame. It is kept and filled again: making it anew every frame is slow, with DirectX 12 above all.
 struct Store { ID3D11Buffer* b = 0; u32 room = 0; };
+extern float mip_bias;  // the upscalers want the finer textures of the large picture
 void bind_vs(const Store& s, u32 block);
 void bind_ps(const Store& s, u32 block);
 bool store(Store& s, u32 bind, const void* data, size_t bytes);  // true if the buffer is a new one
@@ -156,7 +157,9 @@ struct View {        // cbuffer V of the scene's shaders
     float alpha;     // 0 the previous game frame, 1 this one
     float surf;      // 1 still scenery, 2 something that moves, 0.5 see-through, 0 not part of the scene
     float relief, gloss, scale[2], offset[2], sun[4], light[3][4];
-    float lit, pad[3];  // lit: draw as seen by the light
+    float lit;       // draw as seen by the light
+    float was;       // alpha of the picture shown before, below 0 if that was in an earlier game frame
+    float jitter[2]; // small shift of the camera, for the upscalers
 };
 bool invert(const float m[3][4], float o[3][4]);
 void fx_prepare(Frame& f);                                        // once per frame

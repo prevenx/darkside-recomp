@@ -1,6 +1,9 @@
 # Build results. build/ contains translated game code: never publish it.
 /build/
 /toolchain/
+
+# Upscaler SDKs: closed libraries of AMD, Intel and NVIDIA, each under its own licence
+/sdk/
 /launcher.rc
 *.exe
 *.dll

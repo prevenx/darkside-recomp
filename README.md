@@ -22,15 +22,15 @@ An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chr
 | **High resolution** | 1× (480p) to 6× (2880p) |
 | **Mouse and keyboard** | Mouse aiming, 20 configurable keys, seven crosshairs. The prompts in the game show your own keys instead of the Wii buttons |
 | **DirectX 11, DirectX 12 or Vulkan** | Choose in the launcher under Display & HUD |
+| **Upscaling** (experimental) | AMD FSR 4 and 3, Intel XeSS, NVIDIA DLSS (DLSS not tested). DirectX 12 only, and you add the libraries yourself, see [Upscaling and frame generation](#upscaling-and-frame-generation) |
+| **Frame generation** (experimental) | AMD FSR, Intel XeSS, NVIDIA DLSS (DLSS not tested), under the same conditions |
 
 ### In development
 
-These are **not part of the current version yet**:
+This is **not part of the current version yet**:
 
 | Feature | Plan |
 |---|---|
-| **Upscaling** | NVIDIA DLSS, AMD FSR and Intel XeSS |
-| **Frame generation** | DLSS Frame Generation, FSR Frame Generation and Intel XeSS Frame Generation (XeFG) |
 | **Texture HD+** | An improved texture option, available at a later date |
 
 ### Interactive launcher
@@ -51,6 +51,7 @@ These are **not part of the current version yet**:
 - Wider screens show more of the scene at the sides, and taller screens show more above and below. Nothing is stretched.
 - **Match window** fits any monitor.
 - The HUD can stay in the middle or move to the edges of the screen.
+- Menus and films keep their shape; the space beside them shows their edge, dark and blurred.
 
 ### Ray tracing and lighting
 
@@ -60,6 +61,7 @@ These are **not part of the current version yet**:
 - **Ray traced shadows** of characters, which replace the coarse original shadows.
 - **Ray traced reflections** on dark and wet floors. This is the most demanding effect.
 - **Ambient occlusion** and **volumetric light**.
+- **Detail of the lighting** sets how finely all of these are calculated, from fast to finest.
 - **Surface relief and gloss** for skin, cloth, wood and stone.
 
 > [!NOTE]
@@ -74,7 +76,8 @@ These are **not part of the current version yet**:
 
 - Pictures between two game steps are calculated, so the game looks smooth but keeps the speed of the Wii (60 steps per second in menus, 30 in stages).
 - Anisotropic and trilinear filtering, FXAA, sharpening, and a retro mode with sharp pixels.
-- Brightness, contrast, gamma, saturation and HDR output.
+- Brightness, contrast, gamma, saturation, color temperature and HDR output.
+- Film look: dark corners and film grain. Texture sharpness from softer to sharper.
 
 ## Status
 
@@ -87,7 +90,8 @@ These are **not part of the current version yet**:
 | Sound | Works; quality not compared with the console |
 | HDR | Written, but not tested on an HDR monitor |
 | Ray tracing | Experimental; checked in one stage only |
-| DLSS, FSR, XeSS and frame generation | In development, not available yet |
+| FSR and XeSS, with frame generation | Work on one computer (RX 6700 XT, Windows 11) in one stage |
+| DLSS and DLSS Frame Generation | Written, but never run: no NVIDIA card was available |
 | Texture HD+ | Planned for a later date |
 | European and Japanese versions | Not supported |
 
@@ -166,6 +170,24 @@ Prompts in French and Spanish show the right keys as pictures, but their sentenc
 ## DirectX 11, DirectX 12 and Vulkan
 
 The game is drawn with DirectX 11 calls. **DirectX 12** passes them through D3D11On12, which is part of Windows. **Vulkan** passes them through [DXVK](https://github.com/doitsujin/dxvk) (zlib licence), which is not part of this repository: put its 64-bit `d3d11.dll` and `dxgi.dll` next to `Launcher.exe`. If DirectX 12 cannot start, the game uses DirectX 11.
+
+## Upscaling and frame generation
+
+**Upscaling** draws the scene at a lower resolution and calculates the full picture from it and the pictures before. **Frame generation** puts a calculated picture between two drawn ones: movement looks smoother, but the aim does not react faster. Both need **DirectX 12** and Windows. Generated pictures switch HDR off.
+
+The libraries belong to AMD, Intel and NVIDIA, are under their own licences and are **not part of this project**. The game runs without them; the options then stay off. To use one, download it from its maker, read its licence, and put these files into a folder `upscalers` next to `Launcher.exe`:
+
+| | From | Files |
+|---|---|---|
+| **AMD FSR** | [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) (tested with 2.4.0) | `amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_framegeneration_dx12.dll` |
+| **Intel XeSS** | [XeSS SDK](https://github.com/intel/xess) (tested with 3.0.2) | `libxess.dll`, `libxess_fg.dll`, `libxell.dll` |
+| **NVIDIA DLSS** | [Streamline](https://github.com/NVIDIA-RTX/Streamline) (written for 2.14.16) | `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlss.dll`, `nvngx_dlssg.dll` |
+
+NVIDIA's licence does not allow its files to be placed under an open source licence, so do not add any of these files to a copy of this repository.
+
+Then choose DirectX 12 under **Display & HUD** and the upscaler under **Graphics**. Upscaling only gains speed if the render resolution is lower than your window: 2× is right for a 1440p window. The launcher tells you when a file is missing.
+
+Measured in one scene (RX 6700 XT, 2560×1440, all effects on): 114 fps at 4× without upscaling, 121 with FSR 4, 138 with FSR 3 and 135 with XeSS, each from 2×. With FSR frame generation about 195 pictures per second were shown.
 
 ## If something goes wrong
 

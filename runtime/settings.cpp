@@ -21,6 +21,8 @@ void settings_load() {
         return v < lo ? lo : v > hi ? hi : v;
     };
     g_set.api = num("api", 0, 0, 2);
+    g_set.upscale = num("upscale", 0, 0, 4);
+    g_set.framegen = num("framegen", 0, 0, 3);
     g_set.scale = num("scale", 2, 1, 6);
     g_set.fullscreen = num("fullscreen", 0, 0, 1);
     g_set.width = num("width", 1280, 640, 7680);
@@ -46,6 +48,11 @@ void settings_load() {
     g_set.rt_shadows = num("rt_shadows", 0, 0, 100);
     g_set.rt_reflect = num("rt_reflect", 0, 0, 100);
     g_set.shafts = num("shafts", 0, 0, 100);
+    g_set.fx_res = num("fx_res", 1, 0, 3);
+    g_set.tex_bias = num("tex_bias", 0, -2, 2);
+    g_set.vignette = num("vignette", 0, 0, 100);
+    g_set.grain = num("grain", 0, 0, 100);
+    g_set.warmth = num("warmth", 0, -100, 100);
     g_set.relief = num("relief", 0, 0, 100);
     g_set.gloss = num("gloss", 0, 0, 100);
     g_set.pixelated = num("pixelated", 0, 0, 1);

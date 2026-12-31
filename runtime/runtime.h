@@ -24,6 +24,7 @@ u64 timebase();
 // settings.cpp
 enum { CROSS_STYLES = 7 };  // 0 is the game's own crosshair
 struct Settings {
+    int upscale, framegen;  // UP_OFF, UP_FSR, UP_XESS, UP_DLSS, UP_FSR3; need DirectX 12
     int api;     // 0 DirectX 11, 1 DirectX 12, 2 Vulkan (DirectX 11 by DXVK, whose files the launcher puts in place)
     int scale, fullscreen, width, height, vsync, aniso, trilinear, fxaa, sharpen, brightness, contrast, gamma, saturation;
     int aspect;  // 0 16:9, 1 4:3, 2 same as the window, 3 16:10, 4 21:9, 5 32:9, 6 9:16
@@ -31,6 +32,9 @@ struct Settings {
     int hdr, hdr_peak, hdr_white;            // brightness of glare and of plain white in nits
     int ao, rt_shadows, rt_reflect, shafts;  // strength of the added lighting, percent; 0 = off
     int relief, gloss;                       // depth and shine of surfaces, percent
+    int fx_res;                              // size of that lighting: 0 rough to 3 as fine as the picture
+    int tex_bias;                            // -2 soft to 2 very sharp textures
+    int vignette, grain, warmth;             // dark corners and film grain in percent; -100 cold to 100 warm
     int tex_hd, tex_dump;                    // enlarge textures or take them from textures/hd; write the originals to textures/original
     int fps;     // pictures per second at most; 0 = the game's own 30 or 60
     int pixelated, show_fps, cross_style, cross_color, cross_tint, cross_size, volume;
