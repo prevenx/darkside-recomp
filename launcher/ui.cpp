@@ -341,6 +341,20 @@ static void list_patches() {
 // ---------------------------------------------------------------- installing
 static std::unique_ptr<Work> g_work;  // while something runs, and afterwards for its log
 static std::atomic<int> g_state{0};   // 0 idle, 1 running, 2 done, 3 failed, 4 cancelled
+static const S VERSION = "v.1.a experimental";
+static S g_stop;  // why the game cannot be installed or run here
+static void look_at_computer() {
+    wchar_t tmp[MAX_PATH], full[MAX_PATH] = L"";
+    GetTempPathW(MAX_PATH, tmp);
+    GetLongPathNameW(tmp, full, MAX_PATH);
+    size_t n = wcslen(full);
+    HANDLE h = CreateFileW((g_dir + L"\\write.tmp").c_str(), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, 0);
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) g_stop = "The processor of this computer has no AVX2 and FMA, which the game needs. It cannot run here.";
+    else if (n && !_wcsnicmp(g_dir.c_str(), full, n) && (g_dir.find(L".zip", n) != S::npos || g_dir.find(L"\\7z", n - 1) != S::npos || g_dir.find(L"\\Rar$", n - 1) != S::npos))
+        g_stop = "The launcher was opened from inside the ZIP file. Extract the ZIP into a folder of its own first, and open Launcher.exe there.";
+    else if (h == INVALID_HANDLE_VALUE) g_stop = "The launcher may not write into its own folder. Move it to a folder of your own, such as C:\\Games\\Darkside or Documents, not Program Files.";
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
 static S g_error, g_done, g_dump_info, g_dump_error;
 static S g_lib_error;  // which upscaler libraries failed; written by the job, read after it
 static std::wstring g_dump, g_key, g_tools;
@@ -520,7 +534,7 @@ static std::vector<S> log_tail(size_t n) {
     return l;
 }
 static void copy_report() {
-    S r = "DARKSIDE RECOMP\r\n" + S(on_wine() ? "Wine" : "Windows") + "\r\n\r\n";
+    S r = "DARKSIDE RECOMP " + VERSION + "\r\n" + S(on_wine() ? "Wine" : "Windows") + "\r\n\r\n";
     if (exists(g_ini)) { Bytes b = read_file(g_ini); r.append(b.begin(), b.end()); }
     for (auto& l : log_tail(200)) r += l + "\r\n";
     wchar_t name[256];
@@ -933,6 +947,7 @@ static void part_result() {
     cur.y += h + 12;
 }
 static void page_install() {
+    if (!g_stop.empty()) { note(g_stop, rgb(0xFF8A7A), 16.5f); return; }
     bool busy = g_state == 1;
     float x = cur.x;
     if (row_button("Open the guide", x, installed() ? PLAIN : STRONG, !busy, "Leads through all of this step by step.")) { open_page(GUIDE); return; }
@@ -976,6 +991,7 @@ static void page_install() {
 }
 // The guide for the first start: the same parts, one after another.
 static void guide_welcome() {
+    if (!g_stop.empty()) { note(g_stop, rgb(0xFF8A7A), 16.5f); return; }
     note("This launcher makes a PC version of Resident Evil: The Darkside Chronicles out of your own Wii disc. The guide takes you through it once. You only choose; the launcher does the rest, on this computer.", INK, 16.5f);
     heading("What you need");
     state("Your own dump of the American disc (SBDE08), as RVZ, ISO or WBFS.", dump_ready() || have_data());
@@ -1127,7 +1143,7 @@ static bool corner(const S& id, Box b, int what) {  // 0 full screen, 1 close
     return f.press;
 }
 
-static bool step_open(int i) { return i < 2 || dump_ready() || have_data(); }  // without a dump there is nothing to install
+static bool step_open(int i) { return !i || (g_stop.empty() && (i < 2 || dump_ready() || have_data())); }  // without a dump there is nothing to install
 static void guide_steps(Box b, float pitch) {
     for (int i = 0; i < STEPS; i++) {
         int p = GUIDE + i;
@@ -1283,7 +1299,7 @@ static void scene() {
     if (g_page < 0) {
         S preset = "Custom settings";
         for (const Preset& p : PRESETS) { bool on = true; for (auto& v : p.v) on &= val(v.first) == v.second; if (on) preset = p.name + S(" preset"); }
-        text(preset + "  ·  render " + std::to_string(val("scale")) + "×  ·  " + (val("fps") == 1000 ? "unlimited FPS" : val("fps") ? "up to " + std::to_string(val("fps")) + " FPS" : "original FPS") + "  ·  " +
+        text(VERSION + "  ·  " + preset + "  ·  render " + std::to_string(val("scale")) + "×  ·  " + (val("fps") == 1000 ? "unlimited FPS" : val("fps") ? "up to " + std::to_string(val("fps")) + " FPS" : "original FPS") + "  ·  " +
              (val("fullscreen") ? "full screen" : std::to_string(val("width")) + " × " + std::to_string(val("height"))), {20, H - 32, W - 40, 24}, 14, fade(DIM, 1 - slide), compact ? CENTER : RIGHT);
     }
     g_off = false;
@@ -1522,6 +1538,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_dump = ini_str(g_ini, L"launcher", L"dump");
     if (g_dump.empty() || !exists(g_dump)) { g_dump.clear(); find_dump(); } else look_at_dump();
     g_tools = find_tools(g_dir);
+    look_at_computer();
     if (a.size() >= 5 && a[0] == L"--shot") return shoot(a);
 
     HDC dc = GetDC(0);

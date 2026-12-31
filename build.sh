@@ -20,7 +20,7 @@ mkdir -p "$out/game/nand" "$tmp" build/generated
 "$bin/x86_64-w64-mingw32-windres" "$tmp/launcher.rc" -O coff -o "$tmp/launcher.res.o"
 pids=()
 for f in ui draw build disc recomp files; do
-    "$cxx" -std=c++17 -O2 -mavx2 -maes -municode -Wall -c -o "$tmp/$f.o" "launcher/$f.cpp" & pids+=($!)
+    "$cxx" -std=c++17 -O2 -maes -municode -Wall -c -o "$tmp/$f.o" "launcher/$f.cpp" & pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p"; done
 "$cxx" -municode -mwindows -static -s -o "$tmp/Launcher.exe" "$tmp"/{ui,draw,build,disc,recomp,files}.o "$tmp/launcher.res.o" \

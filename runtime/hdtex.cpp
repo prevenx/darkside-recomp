@@ -122,7 +122,12 @@ static ID3D11ShaderResourceView* upload(const Px& top, u32 w, u32 h) {
     return v;
 }
 
-static std::wstring wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }  // the folder is next to the exe, see gx_init
+static std::wstring wide(const std::string& s) {
+    std::wstring w(s.size() + 1, 0);
+    MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, &w[0], (int)w.size());
+    w.resize(wcslen(w.c_str()));
+    return w;
+}
 
 static bool load(IWICImagingFactory* f, const std::string& path, Px& px, u32& w, u32& h) {
     IWICBitmapDecoder* d = 0;

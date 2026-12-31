@@ -5,7 +5,7 @@
 An unofficial native PC version of the Wii game *Resident Evil: The Darkside Chronicles*, made by static recompilation. The game's PowerPC code is translated to C++ and compiled for x86-64, and a runtime written for this project takes the place of the Wii's hardware and system software.
 
 > [!WARNING]
-> **Experimental.** There are no ready-made builds yet, only the source code. Only the first part of the game has been tested, so expect bugs, and back up your saves.
+> **Experimental.** Version v.1.a is the first release. Only the first part of the game has been tested, so expect bugs, and back up your saves.
 
 > [!IMPORTANT]
 > **No game files are included.** You need your own disc dump of the American version (`SBDE08`, revision 0). The translated game code and the finished `darkside.exe` contain parts of the game, so do not share them either.
@@ -82,9 +82,22 @@ Ray tracing is **experimental**, off by default and needs a strong graphics card
 
 Only one computer has been measured, see the [guide](docs/GUIDE.md#system-requirements).
 
-## Build and install
+## Download and play
 
-There is no download yet. You build the launcher, and the launcher builds the game from your dump. These steps are for Windows; [Linux is in the guide](docs/GUIDE.md#linux).
+For Windows 10 or 11 (64-bit). You need no programming tools; the launcher gets what it needs.
+
+1. Download the ZIP file from the [releases page](https://github.com/prevenx/darkside-recomp/releases).
+2. Extract it into a folder of your own, such as `C:\Games\Darkside`. Do not start the launcher from inside the ZIP, and do not use `Program Files`.
+3. Open `Launcher.exe`. The launcher is not signed, so Windows may show "Windows protected your PC". If you got the file from the page above, choose **More info → Run anyway**.
+4. Follow the guide: choose your own dump, press **Install & build**, wait a few minutes, and play.
+
+The download contains only the launcher. It builds the game on your computer from your dump.
+
+<p align="center"><img src="docs/launcher-guide.png" width="70%" alt="First page of the installation guide, with its five steps on the left"></p>
+
+## Build it yourself
+
+You build the launcher, and the launcher builds the game from your dump. These steps are for Windows; [Linux is in the guide](docs/GUIDE.md#linux).
 
 1. Clone into a folder with exactly the name `Source Code`. The launcher looks for the compiler there, and the result goes into a `Game` folder beside it.
 
@@ -101,8 +114,6 @@ There is no download yet. You build the launcher, and the launcher builds the ga
    ```
 
 4. Open `Game\Launcher.exe` and follow the guide.
-
-<p align="center"><img src="docs/launcher-guide.png" width="70%" alt="First page of the installation guide, with its five steps on the left"></p>
 
 ## If something goes wrong
 

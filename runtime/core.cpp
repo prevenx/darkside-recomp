@@ -444,8 +444,8 @@ int main(int argc, char** argv) {
         g_speed = atoi(s) > 0 ? atoi(s) : 1;
         if (strchr(s, ':')) g_fast_until = (u64)(atof(strchr(s, ':') + 1) * g_qpc_hz);
     }
-    char exe[MAX_PATH];
-    GetModuleFileNameA(0, exe, MAX_PATH);
+    char exe[MAX_PATH * 4];
+    GetModuleFileNameA(0, exe, sizeof exe);
     std::string root = exe;
     root.resize(root.find_last_of("\\/"));
     g_root = root;

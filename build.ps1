@@ -16,7 +16,7 @@ $rc += 'hooks.txt SOURCE "tools/hooks.txt"'
 if ($LASTEXITCODE) { throw 'resources failed' }
 Remove-Item launcher.rc
 $src = 'ui', 'draw', 'build', 'disc', 'recomp', 'files' | ForEach-Object { "launcher\$_.cpp" }
-& "$bin\x86_64-w64-mingw32-clang++.exe" -std=c++17 -O2 -mavx2 -maes -municode -mwindows -static -s -o "$out\Launcher.exe" @src build\launcher.res.o `
+& "$bin\x86_64-w64-mingw32-clang++.exe" -std=c++17 -O2 -maes -municode -mwindows -static -s -o "$out\Launcher.exe" @src build\launcher.res.o `
     -lole32 -luuid -lwindowscodecs -lcomdlg32 -lshell32 -lwinhttp -lgdi32
 if ($LASTEXITCODE) { throw 'launcher did not compile' }
 if ($Dump) { $a = @('--install', (Resolve-Path $Dump).Path); if ($Key) { $a += '--key', (Resolve-Path $Key).Path }; & "$out\Launcher.exe" @a | Out-Host }

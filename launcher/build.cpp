@@ -174,9 +174,10 @@ static void check_file(const std::wstring& p, const char* hash) {
 static int untar(const std::wstring& file, const std::wstring& to, const std::vector<std::wstring>& only, std::string& out, Work& w) {
     wchar_t sys[MAX_PATH];
     GetSystemDirectoryW(sys, MAX_PATH);
-    Args a = {std::wstring(sys) + L"\\tar.exe", L"-xf", file, L"-C", to};
+    // The archive lies in `to`. Windows' tar only opens names that fit the system's code page, so it gets the bare file name and starts there.
+    Args a = {std::wstring(sys) + L"\\tar.exe", L"-xf", file.substr(file.find_last_of(L'\\') + 1)};
     a.insert(a.end(), only.begin(), only.end());
-    return run(a, out, w);
+    return run(a, out, w, INFINITE, 0, to);
 }
 void fetch_tools(const std::wstring& dir, Work& w, const std::wstring& from) {
     const Archive& a = on_wine() ? TAR : ZIP;
@@ -319,11 +320,17 @@ static void compile(const std::wstring& work, const std::wstring& cxx, const std
     parallel(todo.size(), threads, [&](size_t k) { one(todo[k], false); });
     for (size_t i : again) { w.say("trying again on its own: " + narrow(src[i].substr(src[i].find_last_of(L'\\') + 1))); one(i, true); }  // out of memory with all of them at once
     w.step("Linking");
-    std::string list;
+    std::string list, out;
+    // The game opens files by narrow names. This makes them UTF-8, so that it also runs in folders with letters the system's code page lacks.
+    write_changed(work + L"\\game.rc", "1 24 { \"<assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'><application xmlns='urn:schemas-microsoft-com:asm.v3'><windowsSettings>"
+        "<activeCodePage xmlns='http://schemas.microsoft.com/SMI/2019/WindowsSettings'>UTF-8</activeCodePage></windowsSettings></application></assembly>\" }\n");
+    std::wstring windres = cxx;
+    windres.replace(windres.rfind(L"clang++"), 7, L"windres");
+    obj.push_back(work + L"\\obj\\game.res.o");
+    if (run({windres, L"--no-preprocess", name(work + L"\\game.rc"), L"-O", L"coff", L"-o", name(obj.back())}, out, w)) throw Fail("the resources cannot be compiled:\n" + last_lines(out));
     for (auto& o : obj) { std::string p = narrow(name(o)); for (char& c : p) if (c == '\\') c = '/'; list += "\"" + p + "\"\n"; }
     for (const char* l : {"-ld3d11", "-ldxgi", "-ld3dcompiler", "-lwinmm", "-luser32", "-lgdi32", "-lole32", "-lwindowscodecs"}) list += std::string(l) + "\n";
     write_changed(work + L"\\link.txt", list);
-    std::string out;
     int code = run({cxx, L"-O2", L"-static", L"-s", L"-o", name(exe), L"@" + name(work + L"\\link.txt")}, out, w);
     if (code || !exists(exe)) throw Fail("the program cannot be linked:\n" + last_lines(out));
 }
@@ -376,10 +383,10 @@ void install(const Plan& p, Work& w) {
     make_dirs(nand);
     write_changed(ini, "[game]\nwidth=640\nheight=360\nscale=1\nfps=0\n");
     std::string out;
-    int code = run({fresh, data}, out, w, 60000, environment({{L"DC_SMOKE", L"120"}, {L"DC_INI", ini}, {L"DC_NAND", nand}, {L"DC_PCM", L"NUL"}}).c_str(), p.dir);
+    int code = run({fresh, data}, out, w, 180000, environment({{L"DC_SMOKE", L"120"}, {L"DC_INI", ini}, {L"DC_NAND", nand}, {L"DC_PCM", L"NUL"}}).c_str(), p.dir);
     if (code || out.find("smoke test passed") == std::string::npos) {
         DeleteFileW(fresh.c_str());
-        throw Fail(code == 99 ? "the new build showed no picture within a minute; the old one stays in place" : "the new build stopped by itself (code " + std::to_string(code) + "); the old one stays in place.\n" + last_lines(out));
+        throw Fail(code == 99 ? "the new build showed no picture within three minutes; the old one stays in place" : "the new build stopped by itself (code " + std::to_string(code) + "); the old one stays in place.\n" + last_lines(out));
     }
     w.step("Installing");
     if (exists(exe) && !MoveFileExW(exe.c_str(), (p.dir + L"\\darkside.old.exe").c_str(), MOVEFILE_REPLACE_EXISTING)) throw Fail("darkside.exe is in use; close the game and try again");
